@@ -1,46 +1,86 @@
 # AI Harness Bank Chat
 
-Prototipo universitario di un harness agentico con MCP in ambito bancario. La chat web e la CLI permettono di consultare conto, movimenti, commissioni ATM e cambi. I conti sono sintetici e il bonifico simulato richiede una conferma esplicita.
+Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, movimenti, rubrica, commissioni ATM e tassi di cambio. I dati sono sintetici. I bonifici simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
 
-## Preparazione
+La demo si usa da terminale o dal browser. Entrambe le interfacce usano lo stesso harness, che invoca gli strumenti bancari esposti da FastMCP. FastAPI serve la chat React e SQLite conserva i dati della demo.
 
-Servono Python 3.12 e [Ollama](https://ollama.com/download). Su macOS basta aprire l’app Ollama. Per avviarlo da terminale, eseguire il comando seguente e lasciare aperta la finestra durante la demo. [Riferimento CLI di Ollama](https://docs.ollama.com/cli#start-ollama)
+## Prerequisiti
+
+- Python 3.12 o successivo e [Ollama](https://ollama.com/download).
+- Per la chat web, Node.js con npm. È consigliato Node.js 24 LTS.
+- Una connessione Internet al primo avvio, per scaricare le dipendenze e il modello.
+
+Aprire Ollama. In alternativa, eseguire `ollama serve` in un terminale e lasciarlo aperto. Eseguire i comandi che seguono dalla radice del progetto, in un secondo terminale.
+
+## Avvio manuale
+
+Su macOS e Linux, creare e attivare l’ambiente virtuale.
 
 ```sh
-ollama serve
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
-Con Ollama in esecuzione, aprire un secondo terminale nella cartella del progetto ed eseguire i comandi seguenti.
+Su Windows, usare PowerShell con Python 3.12 installato.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Installare le dipendenze Python, scaricare il modello predefinito e creare il database sintetico.
 
 ```sh
-python3.12 -m venv .venv
-source .venv/bin/activate
 python -m pip install -r requirements.txt
 ollama pull qwen2.5:3b
 bank-chat-seed
 ```
 
-Eseguire `bank-chat-seed` una sola volta per creare i due profili demo.
+Eseguire `bank-chat-seed` solo al primo avvio. SQLite salva il database in `data/runtime/bank.sqlite3`. Per una demo precedente alla rubrica si può aggiornare il database con `bank-chat-seed --upgrade`.
 
-Per una demo già inizializzata, eseguire una volta `bank-chat-seed --upgrade` per aggiungere le rubriche e aggiornare le causali, conservando saldi e movimenti.
+### CLI
 
-## Chat web
-
-Con Node.js 24 LTS o successivo e il venv attivo, eseguire dalla radice del progetto i comandi seguenti.
+Con `.venv` attivo e Ollama in esecuzione, avviare la CLI.
 
 ```sh
-python -m pip install -e '.[web]'
+bank-chat
+```
+
+### Chat web
+
+Con `.venv` attivo e Ollama in esecuzione, installare le dipendenze web, compilare React e avviare il server.
+
+```sh
+python -m pip install -e ".[web]"
 npm --prefix frontend/web ci
 npm --prefix frontend/web run build
 bank-chat-web
 ```
 
-Aprire [http://127.0.0.1:8000](http://127.0.0.1:8000). Per avviare di nuovo la demo basta `bank-chat-web`, con Ollama in esecuzione.
+Aprire [http://127.0.0.1:8000](http://127.0.0.1:8000). Ai lanci successivi basta `bank-chat-web` con Ollama in esecuzione e il venv attivo. Ripetere la compilazione se cambia la UI.
 
-## CLI
+## Avvio rapido con Fire Up
 
-Con Ollama in esecuzione e il venv attivo, avviare `bank-chat` dalla radice del progetto. Usare `/aiuto` per i comandi e `/esci` per terminare.
+Con Ollama in esecuzione, scegliere una delle due modalità. Per la chat da terminale usare il comando seguente.
 
-Per provare un bonifico, scegliere il Conto Base e scrivere «Mostrami la mia rubrica», poi «Fai un bonifico di 25 euro a Francesco Rossi». Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo. Il riepilogo mostra l’importo, la commissione e il totale prima della conferma.
+```sh
+python3 fire-up.py -cli
+```
 
-Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti.
+Per la chat nel browser, avviare il server web.
+
+```sh
+python3 fire-up.py -web-ui
+```
+
+Su Windows usare `py -3.12 fire-up.py -cli` o `py -3.12 fire-up.py -web-ui`.
+
+Lo script crea `.venv` se manca, installa le dipendenze della modalità scelta, scarica il modello configurato se assente e crea il database sintetico al primo avvio. `-cli` apre il prompt del cliente. `-web-ui` compila React e avvia il server su [http://127.0.0.1:8000](http://127.0.0.1:8000). Senza opzioni si avvia la chat web. `-h` mostra le opzioni.
+
+Ai lanci successivi vengono riutilizzati i dati già salvati, compresi saldi, movimenti e bonifici. Per uscire dalla CLI usare `/esci`. Per fermare il server web usare `Ctrl+C`.
+
+## Provare la demo
+
+Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?» o «Mostrami la mia rubrica». Per provare una scrittura, chiedere «Fai un bonifico di 25 euro a Francesco Rossi» e controllare il riepilogo prima di confermare. Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo.
+
+Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione sono in `logs/`.
