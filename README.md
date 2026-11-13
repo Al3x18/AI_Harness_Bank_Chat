@@ -4,7 +4,13 @@ Prototipo universitario di un harness agentico con MCP in ambito bancario. La de
 
 ## Avvio
 
-Servono Python 3.12 e [Ollama](https://ollama.com/download). Dalla cartella del progetto, con Ollama avviato:
+Servono Python 3.12 e [Ollama](https://ollama.com/download). Su macOS basta aprire l’app Ollama. Per avviarlo da terminale, eseguire il comando seguente e lasciare aperta la finestra durante la demo. [Riferimento CLI di Ollama](https://docs.ollama.com/cli#start-ollama)
+
+```sh
+ollama serve
+```
+
+Con Ollama in esecuzione, aprire un secondo terminale nella cartella del progetto ed eseguire i comandi seguenti.
 
 ```sh
 python3.12 -m venv .venv
