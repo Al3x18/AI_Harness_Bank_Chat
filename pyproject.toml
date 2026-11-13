@@ -18,7 +18,7 @@ dependencies = [
 
 [project.scripts]
 bank-chat = "bank_chat.frontend.cli:main"
-bank-chat-seed = "bank_chat.backend.seed:main"
+bank-chat-seed = "bank_chat.backend.database.seed:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10", "ruff>=0.15,<1"]

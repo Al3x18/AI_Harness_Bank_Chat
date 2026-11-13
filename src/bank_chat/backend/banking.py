@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from bank_chat.backend import database
+from bank_chat.backend.database import sqlite
 
 CENT = Decimal("0.01")
 MAX_AMOUNT = Decimal("999999999.99")
@@ -85,14 +85,14 @@ class Banking:
 
     def account(self, connection: sqlite3.Connection) -> sqlite3.Row:
         """Usa il cliente della sessione per tutte le operazioni sul conto."""
-        account = database.own_account(connection, self.customer_id)
+        account = sqlite.own_account(connection, self.customer_id)
         if account is None:
             raise BankError("Conto demo non disponibile per questo profilo.")
         return account
 
     def balance(self) -> str:
         """Presenta il saldo disponibile."""
-        with database.connect(self.path) as connection:
+        with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             return (
                 f"Saldo disponibile sul conto •••{account['id'][-3:]}: "
@@ -101,19 +101,19 @@ class Banking:
 
     def customer_name(self) -> str:
         """Recupera il nome del cliente associato al conto della sessione."""
-        with database.connect(self.path) as connection:
+        with sqlite.connect(self.path) as connection:
             return str(self.account(connection)["customer_name"])
 
     def movements(self, limit: int, reference: str | None) -> str:
         """Elenca i movimenti oppure recupera una ricevuta del proprio conto."""
-        with database.connect(self.path) as connection:
+        with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             if reference:
-                booked = database.receipt(connection, account["id"], reference)
+                booked = sqlite.receipt(connection, account["id"], reference)
                 if booked is None:
                     raise BankError("Ricevuta non disponibile per il conto della sessione.")
                 return format_receipt(booked)
-            movements = database.recent_movements(connection, account["id"], limit)
+            movements = sqlite.recent_movements(connection, account["id"], limit)
         lines = [
             f"{row['booked_at'][:10]} | {row['description']} | {money(row['amount_cents'])}"
             for row in movements
@@ -122,9 +122,9 @@ class Banking:
 
     def atm_fees(self, network: str | None) -> str:
         """Seleziona per ogni rete la tariffa più recente del piano del conto."""
-        with database.connect(self.path) as connection:
+        with sqlite.connect(self.path) as connection:
             account = self.account(connection)
-            fees = database.active_fees(
+            fees = sqlite.active_fees(
                 connection, account["plan_id"], "atm", datetime.now(UTC).date().isoformat()
             )
         active = {}
@@ -144,8 +144,8 @@ class Banking:
 
     def info(self, topic: str) -> str:
         """Risponde usando la voce di catalogo e la sua provenienza."""
-        with database.connect(self.path) as connection:
-            row = database.bank_info(connection, topic)
+        with sqlite.connect(self.path) as connection:
+            row = sqlite.bank_info(connection, topic)
         if row is None:
             raise BankError(
                 "Informazione non disponibile. Puoi chiedere come contattare l’assistenza."
@@ -155,10 +155,8 @@ class Banking:
     def exchange(self, base: str, quote: str, amount: str | None = None) -> str:
         """Legge il tasso e calcola la conversione con aritmetica decimale."""
         base, quote = base.strip().upper(), quote.strip().upper()
-        with database.connect(self.path) as connection:
-            row = database.latest_rate(
-                connection, base, quote, datetime.now(UTC).date().isoformat()
-            )
+        with sqlite.connect(self.path) as connection:
+            row = sqlite.latest_rate(connection, base, quote, datetime.now(UTC).date().isoformat())
         if row is None:
             raise BankError(f"Nessun tasso demo disponibile per {base}/{quote}.")
         stored = Decimal(row["rate"])
@@ -189,7 +187,7 @@ class Banking:
             raise BankError("Indica il nome del beneficiario.")
         cents = int(decimal_amount(amount) * 100)
         now = datetime.now(UTC)
-        with database.connect(self.path) as connection:
+        with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             fee = transfer_fee(connection, account["plan_id"], now)
         if cents + fee > account["balance_cents"]:
@@ -202,9 +200,9 @@ class Banking:
 
     def execute(self, reference: str, proposal: Transfer | None) -> str:
         """Controlla proposta e saldo entro una transazione idempotente."""
-        with database.connect(self.path, write=True) as connection:
+        with sqlite.connect(self.path, write=True) as connection:
             account = self.account(connection)
-            previous = database.receipt(connection, account["id"], reference)
+            previous = sqlite.receipt(connection, account["id"], reference)
             if previous is not None:
                 return format_receipt(previous)
             now = datetime.now(UTC)
@@ -217,7 +215,7 @@ class Banking:
                 raise BankError("Riepilogo non disponibile o scaduto. Prepara un nuovo bonifico.")
             if transfer_fee(connection, account["plan_id"], now) != proposal.fee_cents:
                 raise BankError("La commissione è cambiata. Prepara e conferma un nuovo riepilogo.")
-            if not database.book_transfer(
+            if not sqlite.book_transfer(
                 connection,
                 account["id"],
                 reference,
@@ -228,7 +226,7 @@ class Banking:
                 now.isoformat(timespec="seconds"),
             ):
                 raise BankError("Saldo insufficiente. Non è stato registrato alcun addebito.")
-            booked = database.receipt(connection, account["id"], reference)
+            booked = sqlite.receipt(connection, account["id"], reference)
             if booked is None:
                 raise BankError("Impossibile verificare il movimento. Addebito annullato.")
             return format_receipt(booked)
@@ -236,7 +234,7 @@ class Banking:
 
 def transfer_fee(connection: sqlite3.Connection, plan_id: str, now: datetime) -> int:
     """Legge la commissione vigente per il bonifico online."""
-    fees = database.active_fees(connection, plan_id, "transfer", now.date().isoformat())
+    fees = sqlite.active_fees(connection, plan_id, "transfer", now.date().isoformat())
     for fee in fees:
         if fee["network"] == "online":
             return fee["amount_cents"]

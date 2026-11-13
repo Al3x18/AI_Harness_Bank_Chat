@@ -12,9 +12,9 @@ from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
 from mcp import ClientSession, McpError
 from pydantic import ValidationError
 
-from bank_chat.ai_model import Model, ModelError
 from bank_chat.backend.banking import BankError, decimal_amount, normalize_iban
 from bank_chat.backend.mcp_server import Result
+from bank_chat.harness.ai_model import Model, ModelError
 
 MAX_STEPS = 4
 MAX_CALLS = 6

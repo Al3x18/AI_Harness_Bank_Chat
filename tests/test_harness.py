@@ -8,8 +8,8 @@ import pytest
 from anyio import BrokenResourceError
 from conftest import DEMO_IBAN, KEY, session
 
-from bank_chat.ai_model import ModelReply, load_settings
-from bank_chat.harness import Harness, logged, supported_preview
+from bank_chat.harness.ai_model import ModelReply, load_settings
+from bank_chat.harness.harness import Harness, logged, supported_preview
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
 PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}

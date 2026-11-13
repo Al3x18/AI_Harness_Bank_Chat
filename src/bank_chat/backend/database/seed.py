@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from faker import Faker
 
-from bank_chat.backend.database import DEFAULT_DB
+from bank_chat.backend.database.sqlite import DEFAULT_DB
 
 
 def seed_database(path: Path, today: date | None = None) -> None:

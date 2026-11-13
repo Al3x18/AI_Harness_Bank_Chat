@@ -13,10 +13,10 @@ from time import gmtime
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from bank_chat.ai_model import OllamaModel, load_settings
-from bank_chat.backend.database import DEFAULT_DB
+from bank_chat.backend.database.sqlite import DEFAULT_DB
 from bank_chat.backend.mcp_server import SECRET_ENV
-from bank_chat.harness import Harness
+from bank_chat.harness.ai_model import OllamaModel, load_settings
+from bank_chat.harness.harness import Harness
 
 HELP = (
     "Puoi consultare saldo, movimenti, commissioni ATM, assistenza e cambi.\n"

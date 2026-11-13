@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from conftest import DEMO_IBAN
 
-from bank_chat.backend import database
 from bank_chat.backend.banking import BankError, Banking
-from bank_chat.backend.seed import seed_database
+from bank_chat.backend.database import sqlite
+from bank_chat.backend.database.seed import seed_database
 
 
 def test_seed_preserves_existing_database(db_path: Path) -> None:
@@ -33,7 +33,7 @@ def test_writing_with_two_confirmations_books_once(db_path: Path) -> None:
         second = executor.submit(bank.execute, reference, proposal)
         assert first.result() == second.result()
     assert "1199,00 EUR" in bank.balance()
-    with database.connect(db_path) as connection:
+    with sqlite.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1
 
 
@@ -57,7 +57,7 @@ def test_expired_or_changed_fee_proposals_are_rejected(db_path: Path) -> None:
     expired = replace(proposal, expires_at=datetime.now(UTC) - timedelta(seconds=1))
     with pytest.raises(BankError, match="scaduto"):
         bank.execute(proposal.reference, expired)
-    with database.connect(db_path, write=True) as connection:
+    with sqlite.connect(db_path, write=True) as connection:
         connection.execute(
             "UPDATE fees SET amount_cents = 200 WHERE plan_id = 'BASE' AND operation = 'transfer'"
         )
@@ -79,9 +79,9 @@ def test_movement_failure_rolls_back_balance_and_transfer(
         connection.execute("UPDATE accounts SET balance_cents = 0 WHERE id = ?", (account_id,))
         raise sqlite3.OperationalError("interruzione simulata")
 
-    monkeypatch.setattr(database, "book_transfer", interrupted)
+    monkeypatch.setattr(sqlite, "book_transfer", interrupted)
     with pytest.raises(sqlite3.OperationalError, match="simulata"):
         bank.execute(proposal.reference, proposal)
     assert "1250,00 EUR" in bank.balance()
-    with database.connect(db_path) as connection:
+    with sqlite.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0

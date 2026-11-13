@@ -9,8 +9,8 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from bank_chat.backend.database.seed import seed_database
 from bank_chat.backend.mcp_server import SECRET_ENV
-from bank_chat.backend.seed import seed_database
 
 # IBAN di esempio con ABI, CAB e numero di conto sintetici.
 DEMO_IBAN = "IT83A" + "0" * 22
