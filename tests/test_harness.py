@@ -11,7 +11,7 @@ from conftest import DEMO_IBAN, KEY, session
 from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
 from bank_chat.backend.database.sqlite import connect
 from bank_chat.harness.ai_model import ModelReply, load_settings
-from bank_chat.harness.harness import Harness, logged, requested_tools, supported_preview
+from bank_chat.harness.harness import Harness, logged
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
 PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}
@@ -39,48 +39,60 @@ class Scripted:
 
 
 @pytest.mark.use_case("UC05")
-@pytest.mark.parametrize(
-    ("question", "changes", "accepted"),
-    [
-        (REQUEST, {}, True),
-        (REQUEST.replace("50 euro", "50 dollari"), {}, False),
-        (REQUEST.replace("Vorrei", "Non voglio"), {}, False),
-        (REQUEST, {"amount": "55"}, False),
-        (REQUEST, {"beneficiary": "Laura Verdi"}, False),
-        (REQUEST + " oppure 70 euro", {}, False),
-        (REQUEST.replace("50 euro", "50,00€"), {"amount": "50.00"}, True),
-    ],
-)
-def test_proposal_uses_only_customer_supplied_fields(
-    question: str, changes: dict, accepted: bool
-) -> None:
-    """Rileva dati assenti, inventati, ambigui o in valuta diversa."""
-    assert supported_preview(question, PROPOSAL | changes) is accepted
+def test_proposal_uses_only_customer_supplied_fields(db_path: Path) -> None:
+    """Rifiuta dati inventati, IBAN diversi e importi multipli prima del riepilogo."""
+
+    async def check() -> None:
+        cases = [
+            (REQUEST, PROPOSAL | {"amount": "55"}),
+            (REQUEST, PROPOSAL | {"beneficiary": "Laura Verdi"}),
+            (REQUEST, PROPOSAL | {"iban": DEMO_ACCOUNT_IBANS["AC002"]}),
+            (REQUEST + " oppure 70 euro", PROPOSAL),
+        ]
+        async with session(db_path) as client:
+            model = Scripted(*(proposal("preview_transfer", args) for _, args in cases))
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            for question, _ in cases:
+                assert (await harness.run(question)).pending_reference is None
+            assert "1250,00 EUR" in (await harness.call_tool("get_balance", {})).message
+
+    asyncio.run(check())
 
 
 @pytest.mark.use_case("UC02")
 @pytest.mark.use_case("UC06")
 @pytest.mark.use_case("UC07")
-def test_local_refusals_and_no_model_for_confirmation(db_path: Path) -> None:
-    """Le richieste fuori ambito e la conferma non consumano chiamate al modello."""
+def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
+    """Verifica i rifiuti proposti dal modello e la decisione esplicita sul riepilogo."""
 
     async def check() -> None:
-        """Verifica che si acceda al tool di scrittura solo dopo un sì esplicito."""
-        model = Scripted(proposal("preview_transfer", PROPOSAL))
+        model = Scripted(
+            proposal("clarify_request", {"reason": "out_of_scope"}),
+            proposal("clarify_request", {"reason": "other_account"}),
+            proposal("execute_transfer", {}),
+            proposal("preview_transfer", PROPOSAL | {"amount": "50.00"}),
+            proposal("clarify_request", {"reason": "ambiguous"}),
+        )
         async with session(db_path) as client:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
             assert "fuori ambito" in (await harness.run("Investi 50 euro in Apple")).text
-            assert "soltanto il conto" in (await harness.run("Saldo di un altro cliente")).text
             assert "soltanto il conto" in (await harness.run("Saldo del conto AC002")).text
-            preview = await harness.run(REQUEST)
+            preview = await harness.run(REQUEST.replace("50 euro", "50,00€"))
             assert preview.pending_reference
+            assert model.messages[3][-1]["role"] == "tool"
             refused = await harness.decide(preview.pending_reference, confirmed=False)
-            assert "annullato" in refused.text
+            assert refused.status == "cancelled"
             assert (
-                "Non c’è" in (await harness.decide(preview.pending_reference, confirmed=True)).text
+                await harness.decide(preview.pending_reference, confirmed=True)
+            ).status == "rejected"
+            assert "ambigua" in (await harness.run("In realtà volevo solo sapere come fare")).text
+            assert len(model.messages) == 5
+            assert all(
+                "execute_transfer" not in {tool["function"]["name"] for tool in catalog}
+                for catalog in model.tools
             )
-            assert len(model.messages) == 1
-            assert [tool["function"]["name"] for tool in model.tools[0]] == ["preview_transfer"]
+            with connect(db_path) as db:
+                assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
 
     asyncio.run(check())
 
@@ -100,10 +112,10 @@ def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
             rate = await harness.run("Qual è il cambio euro dollaro?")
             assert "1,1 USD" in rate.text and "2,03" not in rate.text
-            assert [tool["function"]["name"] for tool in model.tools[0]] == ["get_exchange_rate"]
+            assert "get_exchange_rate" in {tool["function"]["name"] for tool in model.tools[0]}
             converted = await harness.run("E 100 dollari quanti euro sono?")
             assert "90,91 EUR" in converted.text
-            assert [tool["function"]["name"] for tool in model.tools[-1]] == ["convert_currency"]
+            assert model.tools[-1] == model.tools[0]
             assert model.messages[-1][1]["content"] == "Qual è il cambio euro dollaro?"
             assert model.messages[-1][2]["content"] == rate.text
 
@@ -160,10 +172,13 @@ def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
     """Usa la rete indicata dal cliente e include entrambe in una domanda generica."""
 
     async def check() -> None:
-        """Verifica il risultato effettivo quando il modello propone la rete sbagliata."""
-        own_only = proposal("get_atm_fees", {"network": "own"})
+        """Inoltra la rete proposta dal modello senza ricavarla dal testo."""
+        both_networks = proposal("get_atm_fees", {})
+        other_only = proposal("get_atm_fees", {"network": "other"})
         async with session(db_path, "CL002") as mcp:
-            harness = Harness(Scripted(own_only, own_only), mcp, KEY, logging.getLogger("test"))
+            harness = Harness(
+                Scripted(both_networks, other_only), mcp, KEY, logging.getLogger("test")
+            )
             both = await harness.run("Quanto costa un prelievo ATM?")
             assert "0,00 EUR" in both.text and "0,50 EUR" in both.text
             other = await harness.run("Quanto costa un prelievo ATM di un’altra banca?")
@@ -188,28 +203,12 @@ def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> Non
             assert "Rimborso cena" not in result.text
             feedback = model.messages[1][-1]
             assert feedback["role"] == "tool"
-            assert "intero JSON" in feedback["content"] and '{"limit": 1}' in feedback["content"]
+            assert (
+                "Campo limit" in feedback["content"]
+                and "Tipo atteso: integer" in feedback["content"]
+            )
 
     asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    ("question", "expected"),
-    [
-        ("Mi dai le coordinate del conto?", {"get_account_iban"}),
-        ("Dove trovo l’IBAN per ricevere un bonifico?", {"get_account_iban"}),
-        ("Quale IBAN devo dare a chi vuole pagarmi?", {"get_account_iban"}),
-        ("Scrivimi l’IBAN, per favore.", {"get_account_iban"}),
-        ("Cambio da euro a yen giapponesi?", {"get_exchange_rate"}),
-        ("Quanto valgono 100 euro in yen?", {"convert_currency"}),
-        ("Cambia 100 euro in yen", {"convert_currency"}),
-        ("Come faccio un bonifico al mio IBAN?", {"preview_transfer"}),
-        ("Mostrami l’IBAN di Studio Verdi", set()),
-    ],
-)
-def test_selects_tools_for_iban_variants_and_currency_requests(question, expected) -> None:
-    """Espone al modello il solo strumento pertinente alla richiesta riconosciuta."""
-    assert requested_tools(question) == expected
 
 
 def test_sanitizes_sensitive_fields_in_logs() -> None:
@@ -235,7 +234,12 @@ def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             iban_call = proposal("get_account_iban", {})
             plus_iban = DEMO_ACCOUNT_IBANS["AC002"]
-            model = Scripted(ModelReply(text=f"Il tuo IBAN è {plus_iban}"), iban_call, ModelReply())
+            model = Scripted(
+                ModelReply(text=f"Il tuo IBAN è {plus_iban}"),
+                iban_call,
+                proposal("clarify_request", {"reason": "other_account"}),
+                proposal("clarify_request", {"reason": "help"}),
+            )
             plus_model = Scripted(iban_call, iban_call, iban_call)
             first = Harness(model, base, KEY, logging.getLogger("test"))
             second = Harness(plus_model, plus, KEY, logging.getLogger("test"))
@@ -245,19 +249,21 @@ def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
             assert DEMO_IBAN in result.text and plus_iban not in result.text
             result = await second.run("Mostrami l’IBAN del mio conto")
             assert plus_iban in result.text and DEMO_IBAN not in result.text
-            result = await second.run("sai dirmi il mio iban?")
+            result = await second.run("What is the IBAN of my account?")
             assert plus_iban in result.text
             result = await second.run("Puoi dirmi il mio IBAN per ricevere un bonifico?")
             assert plus_iban in result.text
             assert not first.history and not second.history
             assert len(model.messages) == 2 and len(plus_model.messages) == 3
-            assert "Chiama get_account_iban" in model.messages[1][-1]["content"]
+            assert model.messages[1][-1]["role"] == "user"
             for tools in [*model.tools, *plus_model.tools]:
-                assert [item["function"]["name"] for item in tools] == ["get_account_iban"]
+                assert {"get_account_iban", "get_balance"} <= {
+                    item["function"]["name"] for item in tools
+                }
             refusal = await first.run("Qual è l’IBAN di un altro cliente?")
             assert "soltanto il conto" in refusal.text
             await first.run("Ciao")
-            assert "get_account_iban" not in {tool["function"]["name"] for tool in model.tools[-1]}
+            assert model.tools[0] == model.tools[-1]
             assert DEMO_IBAN not in caplog.text and plus_iban not in caplog.text
             assert "[IBAN mascherato]" in caplog.text
 
@@ -283,10 +289,23 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
     """Verifica rubrica, nome esatto, conferma e isolamento via MCP."""
 
     async def check() -> None:
-        """Usa il backend reale senza consultare Ollama per i contatti salvati."""
+        """Il modello propone la ricerca, mentre il backend restituisce la rubrica locale."""
         async with session(db_path) as base, session(db_path, "CL002") as plus:
-            first = Harness(Scripted(), base, KEY, logging.getLogger("test"))
-            second = Harness(Scripted(), plus, KEY, logging.getLogger("test"))
+            directory_call = proposal("list_beneficiaries", {})
+            first_model = Scripted(
+                directory_call,
+                proposal("preview_transfer", {"beneficiary": "Francesco Rossi", "amount": "25"}),
+                proposal("preview_transfer", {"beneficiary": "Francesco Rossi", "amount": "25"}),
+                proposal("preview_transfer", {"beneficiary": "francesco rossi", "amount": "25"}),
+            )
+            second_model = Scripted(
+                directory_call,
+                proposal("preview_transfer", {"beneficiary": "Francesco Rossi", "amount": "20"}),
+                proposal("preview_transfer", {"beneficiary": "Martina Riva", "amount": "30"}),
+                proposal("preview_transfer", {"beneficiary": "marina riva", "amount": "30"}),
+            )
+            first = Harness(first_model, base, KEY, logging.getLogger("test"))
+            second = Harness(second_model, plus, KEY, logging.getLogger("test"))
             directory = await first.run("Mostrami la mia rubrica")
             assert "Francesco Rossi · IT" in directory.text
             assert "Elena Moretti" not in directory.text
@@ -311,11 +330,12 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
             multiple = await first.run(
                 "Fai un bonifico di 25 euro a Francesco Rossi o Giulia Bianchi"
             )
-            assert multiple.pending_reference is None
+            assert multiple.pending_reference is None and "ambigua" in multiple.text
             preview = await first.run("Fai un bonifico di 25 euro a francesco rossi")
             assert preview.transfer is not None and preview.pending_reference
             assert preview.transfer.beneficiary == "Francesco Rossi"
             assert preview.transfer.total_cents == 2600
+            assert not first.history and not second.history
             assert (
                 await first.decide(preview.pending_reference, confirmed=True)
             ).status == "booked"
