@@ -1,0 +1,226 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --background: #f8faf8;
+  --foreground: #17302c;
+  --card: #ffffff;
+  --card-foreground: #17302c;
+  --popover: #ffffff;
+  --popover-foreground: #17302c;
+  --primary: #1d5b4b;
+  --primary-foreground: #ffffff;
+  --secondary: #e2efe8;
+  --secondary-foreground: #174936;
+  --muted: #edf3ef;
+  --muted-foreground: #536a62;
+  --accent: #e9f2ec;
+  --accent-foreground: #174936;
+  --destructive: #a83239;
+  --border: #dce7e0;
+  --input: #cdded4;
+  --ring: #56816f;
+  --radius: 0.8rem;
+  --sidebar: #edf4ef;
+  --sidebar-foreground: #1b352e;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+html, body, #root { margin: 0; min-width: 0; min-height: 100%; }
+button:not(:disabled) { cursor: pointer; }
+
+.bank-shell {
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.bank-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  padding: 2rem 1.2rem;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+  margin-bottom: 2.1rem;
+}
+
+.brand strong, .sidebar-account strong { display: block; font-weight: 650; }
+.brand span, .sidebar-account span { display: block; color: var(--muted-foreground); font-size: .82rem; }
+.brand-mark, .welcome-mark, .header-mobile-mark {
+  display: grid;
+  width: 2.8rem;
+  aspect-ratio: 1;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: .85rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.brand-mark svg, .header-mobile-mark svg { width: 1.3rem; height: 1.3rem; }
+.sidebar-account {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .85rem;
+  border: 1px solid var(--border);
+  border-radius: .85rem;
+  background: var(--card);
+}
+
+.sidebar-account svg { width: 1.1rem; color: var(--primary); }
+.sidebar-note { margin-top: auto; padding: .25rem; color: var(--muted-foreground); font-size: .8rem; line-height: 1.6; }
+
+.bank-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.chat-header { border-bottom: 1px solid var(--border); background: var(--card); }
+.header-content {
+  display: flex;
+  min-height: 5.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4.5vw, 4.5rem);
+}
+
+.header-heading { display: flex; min-width: 0; align-items: center; gap: .7rem; }
+.header-heading h1 { font-size: 1.16rem; line-height: 1.25; letter-spacing: -.035em; font-weight: 650; }
+.header-heading p { color: var(--muted-foreground); font-size: .8rem; margin-top: .18rem; }
+.header-mobile-mark, .mobile-switch { display: none; }
+
+.chat-body { flex: 1; min-height: 0; }
+.chat-content { width: min(100%, 50rem); margin-inline: auto; padding: 1.55rem clamp(1rem, 4vw, 2.25rem) 2rem; }
+.welcome { padding: clamp(1.25rem, 4vh, 3rem) 0 1rem; }
+.welcome-mark { width: 3rem; border: 1px solid var(--border); background: var(--secondary); color: var(--primary); }
+.welcome-mark svg { width: 1.4rem; height: 1.4rem; }
+.welcome h2, .profile-inner h2 {
+  margin: .95rem 0 .65rem;
+  font-size: clamp(1.7rem, 3.8vw, 2.9rem);
+  line-height: 1.09;
+  letter-spacing: -.055em;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.welcome p, .profile-inner > p { color: var(--muted-foreground); max-width: 37ch; line-height: 1.55; }
+.chat-text { white-space: pre-wrap; font-size: 1rem; }
+.chat-footer { flex-shrink: 0; }
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: .8rem;
+  width: min(100%, 50rem);
+  margin-inline: auto;
+  padding: .85rem clamp(1rem, 4vw, 2.25rem) max(1rem, env(safe-area-inset-bottom));
+}
+.composer-input {
+  min-height: 3.45rem;
+  border-radius: 1.2rem;
+  background: var(--card);
+  box-shadow: 0 2px 12px #19302608;
+}
+.composer-input input { font-size: 1rem; }
+.suggestions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.suggestions button { min-height: 2.5rem; }
+.composer-note { color: var(--muted-foreground); font-size: .74rem; text-align: center; }
+.waiting { display: flex; align-items: center; gap: .6rem; color: var(--muted-foreground); font-size: .9rem; }
+.transfer-card { width: min(100%, 29rem); border: 1px solid var(--border); box-shadow: 0 8px 30px #19302607; }
+.transfer-details { display: grid; gap: .65rem; font-size: .9rem; }
+.transfer-details div { display: flex; justify-content: space-between; gap: .75rem; }
+.transfer-details dt { color: var(--muted-foreground); }
+.transfer-details dd { min-width: 0; text-align: right; font-weight: 550; overflow-wrap: anywhere; }
+.transfer-details .iban-row dd { font-family: monospace; }
+.transfer-details .transfer-total { padding-top: .6rem; border-top: 1px solid var(--border); }
+.transfer-total dd { color: var(--primary); font-weight: 700; }
+.transfer-balance { background: var(--secondary); color: var(--secondary-foreground); }
+.transfer-expiry { display: flex; align-items: center; gap: .4rem; margin-top: .8rem; color: var(--muted-foreground); font-size: .8rem; }
+.transfer-expiry svg { width: .85rem; height: .85rem; }
+
+.profile-screen { flex: 1; display: grid; min-height: 0; overflow: auto; place-items: center; padding: 1.5rem; }
+.profile-inner { display: flex; width: min(100%, 25rem); flex-direction: column; align-items: flex-start; }
+.profile-inner > [role="alert"] { margin-top: 1rem; }
+.profile-options { display: flex; width: 100%; flex-direction: column; gap: .6rem; margin-top: 1.5rem; }
+.profile-options .profile-option { min-height: 3.45rem; justify-content: flex-start; font-size: .95rem; padding-inline: 1rem; }
+.profile-option [data-icon="inline-end"] { margin-left: auto; }
+
+@media (max-width: 767px) {
+  .bank-shell { grid-template-columns: minmax(0, 1fr); }
+  .bank-sidebar { display: none; }
+  .header-content { min-height: 4.45rem; padding: .7rem .95rem; }
+  .header-mobile-mark { display: grid; width: 2.25rem; border-radius: .65rem; }
+  .header-mobile-mark svg { width: 1rem; height: 1rem; }
+  .header-heading h1 { font-size: 1.02rem; }
+  .mobile-switch { display: inline-flex; margin-left: auto; min-height: 2.55rem; }
+  .chat-content { padding-top: 1rem; }
+  .welcome h2 { font-size: clamp(1.68rem, 7.2vw, 2.15rem); }
+  .suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .suggestions button {
+    min-height: 2.5rem;
+    justify-content: flex-start;
+    padding-inline: .55rem;
+    font-size: .76rem;
+    white-space: normal;
+    text-align: left;
+  }
+  .composer { gap: .55rem; padding-top: .55rem; }
+  .composer-input { min-height: 3.25rem; }
+  .transfer-details .iban-row { flex-wrap: wrap; }
+  .transfer-card-completed { --card-spacing: .625rem; }
+  .transfer-card-completed .transfer-details { gap: .35rem; }
+  .transfer-card-completed .transfer-total { padding-top: .4rem; }
+}

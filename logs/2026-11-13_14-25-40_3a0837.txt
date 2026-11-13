@@ -1,0 +1,33 @@
+2026-11-13 14:25:40 UTC | INFO | Inizio sessione demo | modello qwen2.5:3b
+2026-11-13 14:25:41 UTC | INFO | Richiesta cliente | Mostrami la mia rubrica
+2026-11-13 14:25:41 UTC | INFO | Tool | list_beneficiaries | {}
+2026-11-13 14:25:41 UTC | INFO | Esito tool | list_beneficiaries | Rubrica mostrata [dati dei beneficiari omessi]
+2026-11-13 14:25:41 UTC | INFO | Risposta | Rubrica mostrata [dati dei beneficiari omessi]
+2026-11-13 14:25:41 UTC | INFO | Durata richiesta | 0.03 s
+2026-11-13 14:25:41 UTC | INFO | Richiesta cliente | Richiesta di bonifico [dati identificativi omessi]
+2026-11-13 14:25:41 UTC | INFO | Risposta | L’IBAN inserito è incompleto o ha un formato errato. Un IBAN italiano completo ha 27 caratteri e inizia con IT.
+2026-11-13 14:25:41 UTC | INFO | Durata richiesta | 0.00 s
+2026-11-13 14:25:41 UTC | INFO | Richiesta cliente | Richiesta di bonifico [dati identificativi omessi]
+2026-11-13 14:25:41 UTC | INFO | Tool | list_beneficiaries | {}
+2026-11-13 14:25:41 UTC | INFO | Esito tool | list_beneficiaries | Rubrica mostrata [dati dei beneficiari omessi]
+2026-11-13 14:25:41 UTC | INFO | Tool | preview_transfer | {"iban": "[omesso]", "beneficiary": "[omesso]", "amount": "25"}
+2026-11-13 14:25:41 UTC | INFO | Esito tool | preview_transfer | Bonifico simulato da conto •••001
+Beneficiario: [omesso]
+IBAN: [IBAN mascherato]
+Importo: 25,00 EUR
+Commissione: 1,00 EUR
+Totale: 26,00 EUR
+2026-11-13 14:25:41 UTC | INFO | Risposta | Bonifico simulato da conto •••001
+Beneficiario: [omesso]
+IBAN: [IBAN mascherato]
+Importo: 25,00 EUR
+Commissione: 1,00 EUR
+Totale: 26,00 EUR
+2026-11-13 14:25:41 UTC | INFO | Durata richiesta | 0.03 s
+2026-11-13 14:25:41 UTC | INFO | Conferma cliente | f41d61fd26ceb4ad8b3f621e55d685d3 | sì
+2026-11-13 14:25:41 UTC | INFO | Tool | execute_transfer | {"reference": "f41d61fd26ceb4ad8b3f621e55d685d3"}
+2026-11-13 14:25:41 UTC | INFO | Esito tool | execute_transfer | Bonifico simulato registrato. Riferimento: f41d61fd26ceb4ad8b3f621e55d685d3
+Beneficiario: [omesso] | IBAN: •••0001
+Importo: 25,00 EUR | Commissione: 1,00 EUR
+Addebito totale: 26,00 EUR
+2026-11-13 14:25:41 UTC | INFO | Fine sessione demo

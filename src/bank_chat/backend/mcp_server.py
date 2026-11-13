@@ -12,7 +12,15 @@ from typing import Annotated, Literal
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from bank_chat.backend.banking import BankError, Banking, Transfer
+from bank_chat.backend.banking import (
+    BankError,
+    Banking,
+    Beneficiary,
+    Profile,
+    Transfer,
+    TransferDetails,
+    TransferReceipt,
+)
 
 SECRET_ENV = "BANK_CHAT_CONFIRMATION_KEY"
 Currency = Annotated[str, Field(pattern=r"^[A-Za-z]{3}$")]
@@ -26,6 +34,10 @@ class Result(BaseModel):
     ok: bool
     message: str
     reference: str | None = None
+    profile: Profile | None = None
+    transfer: TransferDetails | None = None
+    beneficiaries: list[Beneficiary] | None = None
+    receipt: TransferReceipt | None = None
 
 
 def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
@@ -34,24 +46,48 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     banking = Banking(path, customer_id)
     pending: Transfer | None = None
 
-    def reply(operation: Callable[[], str]) -> Result:
+    def reply(operation: Callable[[], str | TransferReceipt]) -> Result:
         """Traduce errori di dominio in risultati senza dettagli interni."""
         try:
-            return Result(ok=True, message=operation())
+            result = operation()
         except BankError as exc:
             return Result(ok=False, message=str(exc))
         except sqlite3.Error:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
+        if isinstance(result, TransferReceipt):
+            return Result(ok=True, message=result.text(), receipt=result)
+        return Result(ok=True, message=result)
 
     @server.tool()
     def get_profile() -> Result:
-        """Fornisce il nome del profilo corrente per il saluto della CLI."""
-        return reply(banking.customer_name)
+        """Fornisce nome e conto mascherato del cliente corrente."""
+        try:
+            profile = banking.profile()
+        except BankError as exc:
+            return Result(ok=False, message=str(exc))
+        except sqlite3.Error:
+            return Result(ok=False, message="Database temporaneamente non disponibile.")
+        return Result(ok=True, message=profile.name, profile=profile)
 
     @server.tool()
     def get_balance() -> Result:
         """Restituisce il saldo del cliente della sessione."""
         return reply(banking.balance)
+
+    @server.tool()
+    def list_beneficiaries() -> Result:
+        """Elenca i nomi e gli IBAN nella rubrica del cliente della sessione."""
+        try:
+            contacts = banking.beneficiaries()
+        except sqlite3.Error:
+            return Result(
+                ok=False,
+                message="Rubrica non disponibile. Esegui bank-chat-seed --upgrade.",
+            )
+        if not contacts:
+            return Result(ok=True, message="La tua rubrica è vuota.", beneficiaries=[])
+        lines = ["La tua rubrica"] + [f"{contact.name} · {contact.iban}" for contact in contacts]
+        return Result(ok=True, message="\n".join(lines), beneficiaries=contacts)
 
     @server.tool()
     def list_movements(
@@ -95,7 +131,12 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=False, message=str(exc))
         except sqlite3.Error:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
-        return Result(ok=True, message=pending.summary(), reference=pending.reference)
+        return Result(
+            ok=True,
+            message=pending.summary(),
+            reference=pending.reference,
+            transfer=pending.details(),
+        )
 
     @server.tool()
     def execute_transfer(reference: Reference, authorization: str) -> Result:

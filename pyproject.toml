@@ -17,11 +17,18 @@ dependencies = [
 ]
 
 [project.scripts]
-bank-chat = "bank_chat.frontend.cli:main"
+bank-chat = "frontend.cli.app:main"
 bank-chat-seed = "bank_chat.backend.database.seed:main"
+bank-chat-web = "bank_chat.api.app:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9,<10", "ruff>=0.15,<1"]
+web = ["fastapi==0.162.5", "uvicorn>=0.34,<1"]
+dev = ["pytest>=9,<10", "ruff>=0.15,<1", "fastapi==0.162.5"]
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/bank_chat", "frontend/__init__.py", "frontend/cli"]
+sources = ["src"]
+dev-mode-dirs = [".", "src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

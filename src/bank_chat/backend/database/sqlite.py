@@ -34,6 +34,15 @@ def own_account(connection: sqlite3.Connection, customer_id: str) -> sqlite3.Row
     ).fetchone()
 
 
+def beneficiaries(connection: sqlite3.Connection, customer_id: str) -> list[sqlite3.Row]:
+    """Legge soltanto i beneficiari salvati dal cliente della sessione."""
+    return connection.execute(
+        """SELECT name, iban FROM beneficiaries WHERE customer_id = ?
+           ORDER BY name COLLATE NOCASE, iban""",
+        (customer_id,),
+    ).fetchall()
+
+
 def active_fees(
     connection: sqlite3.Connection, plan_id: str, operation: str, today: str
 ) -> list[sqlite3.Row]:
@@ -77,9 +86,11 @@ def latest_rate(
 
 
 def receipt(connection: sqlite3.Connection, account_id: str, reference: str) -> sqlite3.Row | None:
-    """Cerca una ricevuta confermata limitando la ricerca al conto del cliente."""
+    """Legge la ricevuta e il saldo disponibile del conto che ha disposto il bonifico."""
     return connection.execute(
-        """SELECT transfers.* FROM transfers JOIN movements
+        """SELECT transfers.*, accounts.balance_cents FROM transfers
+           JOIN accounts ON accounts.id = transfers.account_id
+           JOIN movements
            ON movements.transfer_reference = transfers.reference
              AND movements.account_id = transfers.account_id
            WHERE transfers.account_id = ? AND transfers.reference = ?""",
@@ -114,7 +125,7 @@ def book_transfer(
     connection.execute(
         """INSERT INTO movements (account_id, transfer_reference, booked_at, description,
                                   amount_cents)
-           VALUES (?, ?, ?, 'Bonifico simulato', ?)""",
-        (account_id, reference, booked_at, -total),
+           VALUES (?, ?, ?, ?, ?)""",
+        (account_id, reference, booked_at, f"Bonifico a {beneficiary}", -total),
     )
     return True

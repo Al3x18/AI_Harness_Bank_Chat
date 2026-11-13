@@ -2,24 +2,16 @@
 
 import argparse
 import asyncio
-import logging
-import secrets
 import sqlite3
-import sys
-from datetime import UTC, datetime
 from pathlib import Path
-from time import gmtime
-
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from bank_chat.backend.database.sqlite import DEFAULT_DB
-from bank_chat.backend.mcp_server import SECRET_ENV
-from bank_chat.harness.ai_model import OllamaModel, load_settings
+from bank_chat.harness.ai_model import load_settings
 from bank_chat.harness.harness import Harness
+from bank_chat.harness.session import DEMO_PROFILES, open_session
 
 HELP = (
-    "Puoi consultare saldo, movimenti, commissioni ATM, assistenza e cambi.\n"
+    "Puoi consultare saldo, movimenti, rubrica, commissioni ATM, assistenza e cambi.\n"
     "Puoi anche preparare un bonifico in euro e decidere se confermarlo.\n"
     "Comandi: /aiuto, /ricevuta <riferimento>, /esci."
 )
@@ -27,27 +19,14 @@ HELP = (
 
 def choose_profile() -> str:
     """Seleziona il profilo demo prima di avviare l’harness."""
-    print("1. Profilo Conto Base\n2. Profilo Conto Plus")
-    choices = {"1": "CL001", "2": "CL002"}
+    choices = {str(index): code for index, code in enumerate(DEMO_PROFILES, start=1)}
+    for index, code in choices.items():
+        print(f"{index}. Profilo {DEMO_PROFILES[code]}")
     while True:
         choice = input("Profilo demo > ").strip()
         if choice in choices:
             return choices[choice]
         print("Inserisci il numero di uno dei profili elencati.")
-
-
-def session_log(directory: Path) -> tuple[Path, logging.FileHandler]:
-    """Crea il file TXT dedicato e configura orari in UTC."""
-    directory.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y-%m-%d_%H-%M-%S")
-    path = directory / f"{stamp}_{secrets.token_hex(3)}.txt"
-    handler = logging.FileHandler(path, mode="x", encoding="utf-8")
-    formatter = logging.Formatter(
-        "%(asctime)s UTC | %(levelname)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
-    )
-    formatter.converter = gmtime
-    handler.setFormatter(formatter)
-    return path, handler
 
 
 async def conversation(harness: Harness) -> None:
@@ -91,45 +70,13 @@ async def application(args: argparse.Namespace) -> None:
     settings = load_settings(args.config)
     print("Banca Demo — ambiente universitario con conti e bonifici simulati.")
     customer = choose_profile()
-    key = secrets.token_urlsafe(32)
-    parameters = StdioServerParameters(
-        command=sys.executable,
-        args=[
-            "-m",
-            "bank_chat.backend.mcp_server",
-            "--db",
-            str(args.db.resolve()),
-            "--customer",
-            customer,
-        ],
-        env={SECRET_ENV: key},
-    )
-    path, handler = session_log(args.logs)
-    logger = logging.getLogger("bank_chat.session")
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    model = OllamaModel(settings)
-    try:
-        logger.info("Inizio sessione demo | modello %s", settings.name)
-        async with stdio_client(parameters) as (reader, writer):
-            async with ClientSession(reader, writer) as mcp:
-                async with asyncio.timeout(10):
-                    await mcp.initialize()
-                harness = Harness(model, mcp, key, logger)
-                print(f"Ciao, {await harness.profile_name()}. Cosa posso fare per te?")
-                print(f"Comandi: /aiuto e /esci. Log: {path}\n")
-                try:
-                    await conversation(harness)
-                except (EOFError, KeyboardInterrupt):
-                    print()
-    finally:
+    async with open_session(customer, args.db, args.logs, settings) as (harness, path):
+        print(f"Ciao, {await harness.profile_name()}. Cosa posso fare per te?")
+        print(f"Comandi: /aiuto e /esci. Log: {path}\n")
         try:
-            await model.close()
-        finally:
-            logger.info("Fine sessione demo")
-            logger.removeHandler(handler)
-            handler.close()
+            await conversation(harness)
+        except (EOFError, KeyboardInterrupt):
+            print()
 
 
 def main() -> None:

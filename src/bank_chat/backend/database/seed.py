@@ -9,7 +9,51 @@ from tempfile import TemporaryDirectory
 
 from faker import Faker
 
-from bank_chat.backend.database.sqlite import DEFAULT_DB
+from bank_chat.backend.database.sqlite import DEFAULT_DB, connect
+
+DEMO_CONTACTS = {
+    "CL001": ("Francesco Rossi", "Giulia Bianchi", "Studio Verdi"),
+    "CL002": ("Elena Moretti", "Luca Ferri", "Marina Riva"),
+}
+DEMO_MOVEMENTS = {
+    "AC001": ("Bonifico da Studio Aurora · Rimborso spese", "Pagamento carta · Nike"),
+    "AC002": ("Bonifico da Elena Moretti · Rimborso cena", "Pagamento carta · Coop"),
+}
+
+
+def prepare_beneficiaries(connection: sqlite3.Connection) -> None:
+    """Crea la rubrica e associa a ciascun cliente demo IBAN sintetici distinti."""
+    connection.execute(Path(__file__).with_name("beneficiaries.sql").read_text(encoding="utf-8"))
+    for customer, names in DEMO_CONTACTS.items():
+        for index, name in enumerate(names, start=1):
+            # ABI e CAB valgono zero. Il codice resta dimostrativo anche se il checksum è valido.
+            bban = f"A0000000000{int(customer[2:]):04d}{index:08d}"
+            check = 98 - int(f"10{bban[1:]}182900") % 97
+            connection.execute(
+                """INSERT INTO beneficiaries (customer_id, name, iban)
+                   SELECT id, ?, ? FROM customers WHERE id = ?
+                   ON CONFLICT (customer_id, iban) DO NOTHING""",
+                (name, f"IT{check:02d}{bban}", customer),
+            )
+
+
+def upgrade_database(path: Path) -> None:
+    """Aggiorna una demo esistente in una transazione, conservando saldi e movimenti."""
+    with connect(path, write=True) as connection:
+        prepare_beneficiaries(connection)
+        for account, (credit, debit) in DEMO_MOVEMENTS.items():
+            connection.executemany(
+                """UPDATE movements SET description = ? WHERE account_id = ?
+                   AND transfer_reference IS NULL AND description = ?""",
+                [(credit, account, "Saldo iniziale demo"), (debit, account, "Acquisto simulato")],
+            )
+        connection.execute(
+            """UPDATE movements AS m
+               SET description = 'Bonifico a ' || t.beneficiary
+               FROM transfers AS t
+               WHERE m.transfer_reference = t.reference AND m.account_id = t.account_id
+                 AND m.description = 'Bonifico simulato'"""
+        )
 
 
 def seed_database(path: Path, today: date | None = None) -> None:
@@ -38,6 +82,7 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         "INSERT INTO customers VALUES (?, ?)",
         [("CL001", faker.name_female()), ("CL002", faker.name_male())],
     )
+    prepare_beneficiaries(connection)
     connection.executemany(
         "INSERT INTO fee_plans VALUES (?, ?)", [("BASE", "Conto Base"), ("PLUS", "Conto Plus")]
     )
@@ -84,10 +129,10 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",
         [
-            ("AC001", f"{start}T08:00:00+00:00", "Saldo iniziale demo", 130_000),
-            ("AC001", f"{today}T08:00:00+00:00", "Acquisto simulato", -5000),
-            ("AC002", f"{start}T08:00:00+00:00", "Saldo iniziale demo", 3000),
-            ("AC002", f"{today}T08:00:00+00:00", "Acquisto simulato", -800),
+            ("AC001", f"{start}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][0], 130_000),
+            ("AC001", f"{today}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][1], -5000),
+            ("AC002", f"{start}T08:00:00+00:00", DEMO_MOVEMENTS["AC002"][0], 3000),
+            ("AC002", f"{today}T08:00:00+00:00", DEMO_MOVEMENTS["AC002"][1], -800),
         ],
     )
 
@@ -96,9 +141,15 @@ def main() -> None:
     """Esegue il popolamento da riga di comando."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument(
+        "--upgrade", action="store_true", help="Aggiorna il database demo esistente."
+    )
     args = parser.parse_args()
     try:
-        seed_database(args.db)
+        if args.upgrade:
+            upgrade_database(args.db)
+        else:
+            seed_database(args.db)
     except (OSError, sqlite3.Error) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"Database sintetico pronto: {args.db}")

@@ -151,6 +151,23 @@ def test_unavailable_tool_returns_to_model_within_bounds(db_path: Path) -> None:
     asyncio.run(check())
 
 
+@pytest.mark.use_case("UC03")
+def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
+    """Usa la rete indicata dal cliente e include entrambe in una domanda generica."""
+
+    async def check() -> None:
+        """Verifica il risultato effettivo quando il modello propone la rete sbagliata."""
+        own_only = proposal("get_atm_fees", {"network": "own"})
+        async with session(db_path, "CL002") as mcp:
+            harness = Harness(Scripted(own_only, own_only), mcp, KEY, logging.getLogger("test"))
+            both = await harness.run("Quanto costa un prelievo ATM?")
+            assert "0,00 EUR" in both.text and "0,50 EUR" in both.text
+            other = await harness.run("Quanto costa un prelievo ATM di un’altra banca?")
+            assert "0,50 EUR" in other.text and "0,00 EUR" not in other.text
+
+    asyncio.run(check())
+
+
 def test_sanitizes_sensitive_fields_in_logs() -> None:
     """Maschera IBAN e autorizzazione anche dentro le strutture dei messaggi."""
     value = logged(
@@ -172,3 +189,43 @@ def test_model_can_be_changed_in_toml(tmp_path: Path) -> None:
     config.write_text(content.replace("temperature = 0.0", 'temperature = "0.0"'))
     with pytest.raises(ValueError, match="temperature"):
         load_settings(config)
+
+
+@pytest.mark.use_case("UC08")
+def test_contact_lookup_and_transfer_use_only_the_current_rubrica(db_path: Path) -> None:
+    """Verifica rubrica, nome esatto, conferma e isolamento via MCP."""
+
+    async def check() -> None:
+        """Usa il backend reale senza consultare Ollama per i contatti salvati."""
+        async with session(db_path) as base, session(db_path, "CL002") as plus:
+            first = Harness(Scripted(), base, KEY, logging.getLogger("test"))
+            second = Harness(Scripted(), plus, KEY, logging.getLogger("test"))
+            directory = await first.run("Mostrami la mia rubrica")
+            assert "Francesco Rossi · IT" in directory.text
+            assert "Elena Moretti" not in directory.text
+            assert first.history == []
+            assert "Francesco Rossi" not in (await second.run("Mostrami la mia rubrica")).text
+            missing = await second.run("Fai un bonifico di 20 euro a Francesco Rossi")
+            assert missing.pending_reference is None
+            assert "nome completo" in missing.text
+            incomplete = await first.run(
+                "Effettua un bonifico di 25 euro all’IBAN it000385737473742 Francesco Rossi"
+            )
+            assert "27 caratteri" in incomplete.text and incomplete.pending_reference is None
+            multiple = await first.run(
+                "Fai un bonifico di 25 euro a Francesco Rossi o Giulia Bianchi"
+            )
+            assert multiple.pending_reference is None
+            preview = await first.run("Fai un bonifico di 25 euro a francesco rossi")
+            assert preview.transfer is not None and preview.pending_reference
+            assert preview.transfer.beneficiary == "Francesco Rossi"
+            assert preview.transfer.total_cents == 2600
+            assert (
+                await first.decide(preview.pending_reference, confirmed=True)
+            ).status == "booked"
+            assert (
+                "Bonifico a Francesco Rossi"
+                in (await first.call_tool("list_movements", {})).message
+            )
+
+    asyncio.run(check())

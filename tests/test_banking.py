@@ -11,7 +11,7 @@ from conftest import DEMO_IBAN
 
 from bank_chat.backend.banking import BankError, Banking
 from bank_chat.backend.database import sqlite
-from bank_chat.backend.database.seed import seed_database
+from bank_chat.backend.database.seed import seed_database, upgrade_database
 
 
 def test_seed_preserves_existing_database(db_path: Path) -> None:
@@ -85,3 +85,27 @@ def test_movement_failure_rolls_back_balance_and_transfer(
     assert "1250,00 EUR" in bank.balance()
     with sqlite.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
+
+
+def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
+    """Aggiorna un database precedente e verifica che la migrazione sia ripetibile."""
+    bank = Banking(db_path, "CL001")
+    proposal = bank.preview("f" * 32, DEMO_IBAN, "Mario Rossi", "50")
+    bank.execute(proposal.reference, proposal)
+    with sqlite.connect(db_path, write=True) as connection:
+        connection.execute("DROP TABLE beneficiaries")
+        connection.execute("UPDATE movements SET description = 'Acquisto simulato' WHERE id = 2")
+        connection.execute(
+            "UPDATE movements SET description = 'Bonifico simulato' WHERE transfer_reference = ?",
+            (proposal.reference,),
+        )
+    upgrade_database(db_path)
+    upgrade_database(db_path)
+    assert "1199,00 EUR" in bank.balance()
+    assert "Pagamento carta · Nike" in bank.movements(5, None)
+    assert "Bonifico a Mario Rossi" in bank.movements(5, None)
+    assert len(bank.beneficiaries()) == 3
+    assert len(Banking(db_path, "CL002").beneficiaries()) == 3
+    with sqlite.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5
+        assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1

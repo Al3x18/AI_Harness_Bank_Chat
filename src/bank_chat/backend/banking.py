@@ -7,11 +7,63 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from bank_chat.backend.database import sqlite
 
 CENT = Decimal("0.01")
 MAX_AMOUNT = Decimal("999999999.99")
 ATM_NETWORKS = {"own": "ATM della banca", "other": "ATM di altre banche in Italia"}
+
+
+class Profile(BaseModel):
+    """Nome e conto mascherato per le interfacce della demo."""
+
+    name: str
+    account: str
+    plan: str
+
+
+class Beneficiary(BaseModel):
+    """Contatto della rubrica bancaria del cliente."""
+
+    name: str
+    iban: str
+
+
+class TransferDetails(BaseModel):
+    """Campi del riepilogo che il cliente può confermare."""
+
+    account: str
+    beneficiary: str
+    iban: str
+    amount_cents: int
+    fee_cents: int
+    total_cents: int
+    expires_at: datetime
+
+
+class TransferReceipt(BaseModel):
+    """Dati del bonifico registrato e saldo disponibile al momento della lettura."""
+
+    reference: str
+    account: str
+    beneficiary: str
+    masked_iban: str
+    amount_cents: int
+    fee_cents: int
+    total_cents: int
+    balance_cents: int
+
+    def text(self) -> str:
+        """Mantiene la ricevuta leggibile anche dalla CLI."""
+        return (
+            f"Bonifico simulato registrato. Riferimento: {self.reference}\n"
+            f"Beneficiario: {self.beneficiary} | IBAN: {self.masked_iban}\n"
+            f"Importo: {money(self.amount_cents)} | Commissione: {money(self.fee_cents)}\n"
+            f"Addebito totale: {money(self.total_cents)}\n"
+            f"Saldo disponibile: {money(self.balance_cents)}"
+        )
 
 
 class BankError(ValueError):
@@ -63,6 +115,18 @@ class Transfer:
     fee_cents: int
     expires_at: datetime
 
+    def details(self) -> TransferDetails:
+        """Espone alla UI i valori conservati nella proposta."""
+        return TransferDetails(
+            account=f"•••{self.account_id[-3:]}",
+            beneficiary=self.beneficiary,
+            iban=self.iban,
+            amount_cents=self.amount_cents,
+            fee_cents=self.fee_cents,
+            total_cents=self.amount_cents + self.fee_cents,
+            expires_at=self.expires_at,
+        )
+
     def summary(self) -> str:
         """Mostra al cliente esattamente i valori che verranno usati."""
         return (
@@ -99,20 +163,33 @@ class Banking:
                 f"{money(account['balance_cents'], account['currency'])}."
             )
 
-    def customer_name(self) -> str:
-        """Recupera il nome del cliente associato al conto della sessione."""
+    def profile(self) -> Profile:
+        """Recupera nome e conto associati al cliente della sessione."""
         with sqlite.connect(self.path) as connection:
-            return str(self.account(connection)["customer_name"])
+            account = self.account(connection)
+            return Profile(
+                name=account["customer_name"],
+                account=f"•••{account['id'][-3:]}",
+                plan=account["plan_name"],
+            )
 
-    def movements(self, limit: int, reference: str | None) -> str:
-        """Elenca i movimenti oppure recupera una ricevuta del proprio conto."""
+    def beneficiaries(self) -> list[Beneficiary]:
+        """Restituisce i contatti del solo cliente associato al processo MCP."""
+        with sqlite.connect(self.path) as connection:
+            return [
+                Beneficiary(name=row["name"], iban=row["iban"])
+                for row in sqlite.beneficiaries(connection, self.customer_id)
+            ]
+
+    def movements(self, limit: int, reference: str | None) -> str | TransferReceipt:
+        """Elenca i movimenti oppure restituisce la ricevuta del proprio conto."""
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             if reference:
                 booked = sqlite.receipt(connection, account["id"], reference)
                 if booked is None:
                     raise BankError("Ricevuta non disponibile per il conto della sessione.")
-                return format_receipt(booked)
+                return receipt_from_row(booked)
             movements = sqlite.recent_movements(connection, account["id"], limit)
         lines = [
             f"{row['booked_at'][:10]} | {row['description']} | {money(row['amount_cents'])}"
@@ -198,13 +275,13 @@ class Banking:
             reference, account["id"], beneficiary, iban, cents, fee, now + timedelta(minutes=3)
         )
 
-    def execute(self, reference: str, proposal: Transfer | None) -> str:
+    def execute(self, reference: str, proposal: Transfer | None) -> TransferReceipt:
         """Controlla proposta e saldo entro una transazione idempotente."""
         with sqlite.connect(self.path, write=True) as connection:
             account = self.account(connection)
             previous = sqlite.receipt(connection, account["id"], reference)
             if previous is not None:
-                return format_receipt(previous)
+                return receipt_from_row(previous)
             now = datetime.now(UTC)
             if (
                 not proposal
@@ -229,7 +306,8 @@ class Banking:
             booked = sqlite.receipt(connection, account["id"], reference)
             if booked is None:
                 raise BankError("Impossibile verificare il movimento. Addebito annullato.")
-            return format_receipt(booked)
+            # La lettura avviene nella stessa transazione dell’addebito.
+            return receipt_from_row(booked)
 
 
 def transfer_fee(connection: sqlite3.Connection, plan_id: str, now: datetime) -> int:
@@ -241,11 +319,15 @@ def transfer_fee(connection: sqlite3.Connection, plan_id: str, now: datetime) ->
     raise BankError("Commissione del bonifico non disponibile.")
 
 
-def format_receipt(row: sqlite3.Row) -> str:
-    """Mostra il risultato persistito con l’IBAN mascherato."""
-    return (
-        f"Bonifico simulato registrato. Riferimento: {row['reference']}\n"
-        f"Beneficiario: {row['beneficiary']} | IBAN: •••{row['iban'][-4:]}\n"
-        f"Importo: {money(row['amount_cents'])} | Commissione: {money(row['fee_cents'])}\n"
-        f"Addebito totale: {money(row['amount_cents'] + row['fee_cents'])}"
+def receipt_from_row(row: sqlite3.Row) -> TransferReceipt:
+    """Compone la ricevuta con i dati persistiti e l’IBAN mascherato."""
+    return TransferReceipt(
+        reference=row["reference"],
+        account=f"•••{row['account_id'][-3:]}",
+        beneficiary=row["beneficiary"],
+        masked_iban=f"•••{row['iban'][-4:]}",
+        amount_cents=row["amount_cents"],
+        fee_cents=row["fee_cents"],
+        total_cents=row["amount_cents"] + row["fee_cents"],
+        balance_cents=row["balance_cents"],
     )

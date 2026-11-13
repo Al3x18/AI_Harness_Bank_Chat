@@ -27,7 +27,7 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             rows = await plus.call_tool("list_movements", {"limit": 1})
             assert "-8,00 EUR" in rows.structuredContent["message"]
             catalog = (await base.list_tools()).tools
-            assert len(catalog) == 9
+            assert len(catalog) == 10
             assert all(item.outputSchema is not None for item in catalog)
             balance_tool = next(item for item in catalog if item.name == "get_balance")
             assert not balance_tool.inputSchema["properties"]
