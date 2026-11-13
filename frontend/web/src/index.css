@@ -175,8 +175,16 @@ button:not(:disabled) { cursor: pointer; }
   box-shadow: 0 2px 12px #19302608;
 }
 .composer-input input { font-size: 1rem; }
-.suggestions { display: flex; flex-wrap: wrap; gap: .45rem; }
-.suggestions button { min-height: 2.5rem; }
+.suggestions {
+  display: flex;
+  gap: .45rem;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  padding: .2rem;
+  scrollbar-width: thin;
+}
+.suggestions button { flex: none; min-height: 2.5rem; white-space: nowrap; }
 .composer-note { color: var(--muted-foreground); font-size: .74rem; text-align: center; }
 .waiting { display: flex; align-items: center; gap: .6rem; color: var(--muted-foreground); font-size: .9rem; }
 .transfer-card { width: min(100%, 29rem); border: 1px solid var(--border); box-shadow: 0 8px 30px #19302607; }
@@ -208,14 +216,9 @@ button:not(:disabled) { cursor: pointer; }
   .mobile-switch { display: inline-flex; margin-left: auto; min-height: 2.55rem; }
   .chat-content { padding-top: 1rem; }
   .welcome h2 { font-size: clamp(1.68rem, 7.2vw, 2.15rem); }
-  .suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .suggestions button {
-    min-height: 2.5rem;
-    justify-content: flex-start;
-    padding-inline: .55rem;
-    font-size: .76rem;
-    white-space: normal;
-    text-align: left;
+    padding-inline: .65rem;
+    font-size: .82rem;
   }
   .composer { gap: .55rem; padding-top: .55rem; }
   .composer-input { min-height: 3.25rem; }

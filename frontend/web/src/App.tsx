@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useLayoutEffect, useState, type FormEvent } from "react"
 import {
   ArrowLeft,
   ArrowRight,
@@ -34,6 +34,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller"
 import { Spinner } from "@/components/ui/spinner"
 import { ApiError, chatApi, type Chat, type Turn } from "@/lib/chat-api"
@@ -77,6 +78,16 @@ function entry(role: Entry["role"], text: string, turn?: Turn): Entry {
     at: new Date().toISOString(),
     turn,
   }
+}
+
+function ScrollToLatest({ sentMessageId }: { sentMessageId?: string }) {
+  const { scrollToEnd } = useMessageScroller()
+
+  useLayoutEffect(() => {
+    if (sentMessageId) scrollToEnd({ behavior: "instant" })
+  }, [scrollToEnd, sentMessageId])
+
+  return null
 }
 
 function App() {
@@ -407,6 +418,9 @@ function App() {
                       )}
                     </MessageScrollerContent>
                   </MessageScrollerViewport>
+                  <ScrollToLatest
+                    sentMessageId={messages.findLast((item) => item.role === "user")?.id}
+                  />
                   <MessageScrollerButton aria-label="Vai agli ultimi messaggi" />
                 </MessageScroller>
               </MessageScrollerProvider>
@@ -418,7 +432,7 @@ function App() {
                     <AlertDescription>{error}</AlertDescription>
                   </Alert>
                 )}
-                <div className="suggestions" aria-label="Domande rapide">
+                <div className="suggestions" role="group" aria-label="Domande rapide">
                   {suggestions.map(({ label, text, icon: Icon }) => (
                     <Button
                       key={label}

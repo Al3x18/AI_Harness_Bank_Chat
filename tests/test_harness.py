@@ -192,7 +192,9 @@ def test_model_can_be_changed_in_toml(tmp_path: Path) -> None:
 
 
 @pytest.mark.use_case("UC08")
-def test_contact_lookup_and_transfer_use_only_the_current_rubrica(db_path: Path) -> None:
+def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
+    db_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """Verifica rubrica, nome esatto, conferma e isolamento via MCP."""
 
     async def check() -> None:
@@ -207,7 +209,16 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(db_path: Path)
             assert "Francesco Rossi" not in (await second.run("Mostrami la mia rubrica")).text
             missing = await second.run("Fai un bonifico di 20 euro a Francesco Rossi")
             assert missing.pending_reference is None
-            assert "nome completo" in missing.text
+            assert "Non ho trovato «Francesco Rossi» nella tua rubrica" in missing.text
+            typo = await second.run("Effettua un bonifico di 30 euro a Martina Riva")
+            assert typo.pending_reference is None
+            assert "Non ho trovato «Martina Riva» nella tua rubrica" in typo.text
+            assert "IBAN [IBAN italiano completo]" in typo.text
+            assert "Martina Riva" not in caplog.text
+            assert "Non ho trovato «[omesso]» nella tua rubrica" in caplog.text
+            saved = await second.run("Fai un bonifico di 30 euro a marina riva")
+            assert saved.pending_reference is None
+            assert "Saldo insufficiente" in saved.text
             incomplete = await first.run(
                 "Effettua un bonifico di 25 euro all’IBAN it000385737473742 Francesco Rossi"
             )
@@ -228,4 +239,5 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(db_path: Path)
                 in (await first.call_tool("list_movements", {})).message
             )
 
-    asyncio.run(check())
+    with caplog.at_level(logging.INFO, logger="test"):
+        asyncio.run(check())

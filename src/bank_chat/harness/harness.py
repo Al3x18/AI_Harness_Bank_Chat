@@ -64,7 +64,14 @@ INVESTMENT = re.compile(r"\b(?:invest\w*|azioni|titoli|azioni apple|trading)\b",
 PRIVATE_TOOLS = {"get_profile", WRITE_TOOL, CONTACT_TOOL}
 ADDRESS_BOOK = re.compile(r"\b(?:rubrica|beneficiari salvat[io]|contatti salvat[io])\b", re.I)
 ALTERNATIVES = re.compile(r"\b(?:oppure|ovvero|o|e\s+(?:a|ad|per))\b", re.I)
+RECIPIENT_AFTER_AMOUNT = re.compile(
+    r"""\s*(?:€|eur(?:o)?\b)\s*(?:ad?|per)\s+[«"“]?"""
+    r"""(?P<name>[^\W\d_]+(?:[ ’'-][^\W\d_]+)*?)[»"”]?"""
+    r"(?: (?:in|della (?:mia )?) rubrica)?(?:,? (?:per favore|grazie))?[.!?]*",
+    re.I,
+)
 BENEFICIARY = re.compile(r"(?im)(^Beneficiario: *).*?(?= *\||$)")
+MISSING_CONTACT_NAME = re.compile(r"(?m)^(Non ho trovato «)[^»\n]+(» nella tua rubrica\.)")
 MOVEMENT_NAME = re.compile(r"(?m)(\| Bonifico (?:a|da) ).+?(?= \|)")
 TOPICS = (
     (re.compile(r"\b(?:atm|preliev\w*|bancomat)\b", re.I), {"get_atm_fees"}),
@@ -117,6 +124,7 @@ def redact(value: object) -> object:
         if value.startswith("La tua rubrica\n"):
             return "Rubrica mostrata [dati dei beneficiari omessi]"
         value = BENEFICIARY.sub(r"\1[omesso]", value)
+        value = MISSING_CONTACT_NAME.sub(r"\1[omesso]\2", value)
         value = MOVEMENT_NAME.sub(r"\1[omesso]", value)
         return IBAN.sub("[IBAN mascherato]", value)
     if isinstance(value, dict):
@@ -320,9 +328,19 @@ class Harness:
         result = await self.call_tool(CONTACT_TOOL, {})
         if result is None or not result.ok:
             return Turn(result.message if result else "La rubrica non è disponibile.")
-        matches = [
-            entry for entry in result.beneficiaries or [] if mentions_name(question, entry.name)
-        ]
+        amount = amounts[0]
+        tail = " ".join(question[amount.end() :].split())
+        recipient = RECIPIENT_AFTER_AMOUNT.fullmatch(tail)
+        name = recipient["name"] if recipient and len(recipient["name"]) <= 80 else None
+        contacts = result.beneficiaries or []
+        if name:
+            matches = [
+                entry
+                for entry in contacts
+                if " ".join(entry.name.split()).casefold() == name.casefold()
+            ]
+        else:
+            matches = [entry for entry in contacts if mentions_name(question, entry.name)]
         if len(matches) > 1:
             return Turn(
                 "Ci sono più contatti compatibili. Indica l’IBAN completo del beneficiario."
@@ -330,6 +348,12 @@ class Harness:
         if not matches:
             if IBAN_WORD.search(question) and not ADDRESS_BOOK.search(question):
                 return Turn("Indica l’IBAN italiano completo e il nome del beneficiario.")
+            if name:
+                return Turn(
+                    f"Non ho trovato «{name}» nella tua rubrica. Controlla il nome oppure, "
+                    f"se è un nuovo beneficiario, scrivi «Fai un bonifico di {amount.group()} euro "
+                    "a [nome e cognome], IBAN [IBAN italiano completo]»."
+                )
             return Turn(
                 "Indica il nome completo di un contatto della tua rubrica. "
                 "Per un altro beneficiario, aggiungi anche l’IBAN italiano completo."
@@ -337,7 +361,7 @@ class Harness:
         contact = matches[0]
         preview = await self.call_tool(
             PREVIEW_TOOL,
-            {"iban": contact.iban, "beneficiary": contact.name, "amount": amounts[0].group()},
+            {"iban": contact.iban, "beneficiary": contact.name, "amount": amount.group()},
         )
         return preview_turn(preview) if preview else Turn("Il riepilogo non è disponibile.")
 
