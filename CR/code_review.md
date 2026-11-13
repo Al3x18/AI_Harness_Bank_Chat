@@ -1,6 +1,6 @@
 # Guida allo studio del codice di AI Harness Bank Chat
 
-La guida descrive i sorgenti in `src/bank_chat/` al commit `48c4275`. Il progetto simula un assistente di home banking per due profili sintetici. Il cliente può consultare saldo, movimenti, rubrica, condizioni della banca e cambi, oppure preparare e confermare un bonifico simulato. Gli esempi con saldi iniziali si riferiscono a un database appena generato.
+La guida descrive i sorgenti in `src/bank_chat/`. Il progetto simula un assistente di home banking per due profili sintetici. Il cliente può consultare saldo, IBAN, movimenti, rubrica, condizioni della banca e cambi, oppure preparare e confermare un bonifico simulato. Gli esempi con saldi iniziali si riferiscono a un database appena generato.
 
 L’API Python rientra nella guida perché è in `src`. La cartella `frontend/`, con React e CLI, è fuori dal perimetro. I due punti d’ingresso vengono citati dove serve a capire chi invoca il codice Python.
 
@@ -135,36 +135,22 @@ Il risultato pubblico `Turn` contiene sempre `text`. Un riepilogo da confermare 
 
 ### 4.1 Da `run()` a `respond()`
 
-1. `run(question)` registra la richiesta in forma filtrata e inizia a misurare la durata. Se è già pendente un bonifico, chiama `decide(..., confirmed=False)` prima di elaborare il nuovo messaggio.
-2. `respond()` riconosce localmente alcuni riferimenti a conti altrui, codici `CL...` o `AC...`, richieste di investimento e messaggi oltre 1.500 caratteri. I primi due controlli usano espressioni regolari. L’isolamento dei dati del conto è applicato nel backend a prescindere dalla formulazione della domanda.
-3. `requested_tools()` cerca un argomento nella domanda. Se trova insieme parole da bonifico e un riferimento all’euro o un IBAN riconoscibile, seleziona subito `preview_transfer`. Altrimenti controlla nell’ordine i temi ATM, bonifico, movimenti, saldo e informazioni bancarie. Poi prova a riconoscere cambio e conversione. Restituisce l’insieme associato al primo tema applicabile. Per una richiesta priva di tema riconosciuto restituisce un insieme vuoto.
-4. `respond()` intercetta alcuni percorsi prima di Ollama. La consultazione della rubrica chiama direttamente `list_beneficiaries`. Per un bonifico riconosciuto cerca IBAN completi, scarta più IBAN distinti e convalida quello presente. Se trova solo l’inizio di un IBAN italiano, chiede il dato completo. Se manca un IBAN, prova `preview_saved_contact()`.
-5. Per i turni che proseguono, `mcp.list_tools()` legge il catalogo con un limite di 10 secondi. L’harness traduce ciascun tool disponibile in `{"type": "function", "function": {...}}`, usando nome, descrizione e `inputSchema`. Filtra i tool in base al tema ed esclude sempre `get_profile`, `list_beneficiaries` ed `execute_transfer`. Quando la domanda chiede il proprio IBAN, il modello riceve `get_account_iban` come strumento pertinente e ne propone l’invocazione senza argomenti.
-6. `cycle()` restituisce il turno. `respond()` ne conserva l’eventuale `pending_reference`. `run()` mantiene nella cronologia le ultime due coppie ammissibili. Esclude le richieste oltre il limite, i messaggi riconosciuti come bonifico o rubrica e i turni con un riepilogo da confermare. Quindi registra risposta e durata.
+1. `run(question)` registra la richiesta in forma filtrata e misura la durata. Se è già pendente un bonifico, lo annulla prima di elaborare il nuovo messaggio.
+2. `respond()` controlla la lunghezza della domanda e scopre gli strumenti con `mcp.list_tools()`. Dall’elenco pubblicato da MCP ricava il catalogo consentito alla chat, con nomi, descrizioni e schemi degli argomenti. `get_profile` è usato per il saluto e `execute_transfer` per la decisione esplicita.
+3. Al catalogo aggiunge `clarify_request` per i chiarimenti. Se la rubrica è disponibile, rende l’IBAN facoltativo nella descrizione di `preview_transfer` inviata al modello. La chiamata effettiva a MCP include sempre l’IBAN, ricavato dalla richiesta o dalla rubrica.
+4. `cycle()` invia la domanda, il prompt, la cronologia e il catalogo al modello. Il modello interpreta la frase, sceglie lo strumento e propone i parametri. `respond()` conserva l’eventuale riferimento da confermare.
 
-### 4.2 Bonifico a un contatto salvato
+### 4.2 Preparazione di un bonifico
 
-`preview_saved_contact()` cerca un solo importo, la valuta euro e una formulazione senza negazioni, valute estere o alternative riconosciute. Interroga `list_beneficiaries` quando questi controlli passano. `mentions_name()` compatta gli spazi, usa `casefold()` e cerca il nome intero con confini di parola. Per un solo contatto compatibile, il metodo passa a `preview_transfer` l’importo digitato e il nome e l’IBAN letti dalla rubrica. Più contatti compatibili fanno chiedere l’IBAN completo. Senza corrispondenze, il messaggio chiede il nome completo di un contatto oppure l’IBAN per un beneficiario esterno, secondo la formulazione iniziale. L’intero percorso di rubrica e preparazione avviene con codice Python e tool MCP.
+Il modello distingue un beneficiario di cui è stato fornito l’IBAN da un contatto da cercare in rubrica. `preview_transfer()` confronta importo e nome con il testo del turno corrente. In presenza di un IBAN esplicito ne controlla validità e corrispondenza. In sua assenza cerca il nome esatto tra i beneficiari del cliente della sessione. Se trova due contatti citati nella richiesta risponde con un chiarimento. Il backend legge il saldo e calcola la commissione per il riepilogo. La conferma passa dalla CLI o dall’API sul riferimento restituito al cliente.
 
 ### 4.3 Come gira `cycle()`
 
-La prima chiamata al modello riceve il prompt `SYSTEM`, la memoria breve e la domanda corrente. Il prompt descrive il perimetro della banca demo, richiede di usare gli strumenti per i dati del conto e dà indicazioni sul formato degli importi e sul verso delle conversioni. Il catalogo viene passato separatamente dalla lista dei messaggi. Il ciclo ha **al massimo quattro consultazioni del modello e sei proposte di tool**. Il contatore include le proposte scartate. Ogni chiamata MCP è soggetta al timeout di 10 secondi.
+Il ciclo accetta soltanto i nomi presenti nel catalogo del turno e valida gli argomenti con gli schemi JSON. Per esempio, `list_movements` accetta `limit` come intero nell’intervallo pubblicato dal server. Se la proposta è invalida, il modello riceve un messaggio con l’errore e può ritentare. Il turno ha al massimo quattro consultazioni del modello e sei proposte di tool. Il contatore include le proposte scartate.
 
-| Esito durante un passaggio | Cosa fa il codice |
-| --- | --- |
-| Risposta troncata | Chiude il turno chiedendo di riformulare. |
-| Nessuna tool call e tema bancario rilevato, senza errore precedente | Aggiunge un messaggio che chiede di usare lo strumento e prova un altro passaggio nei limiti del ciclo. |
-| Nessuna tool call senza tema vincolante, oppure con un errore precedente | Ritorna la descrizione delle funzioni disponibili o il messaggio dell’ultimo errore. |
-| Nome di tool assente dal catalogo del turno, argomenti non validi o risposta MCP non conforme | Registra il problema. Aggiunge al contesto un messaggio con ruolo `tool` e l’errore, così un passaggio successivo può correggerlo. |
-| Proposta di `preview_transfer` con campi incoerenti | Interrompe il turno e chiede i dati del bonifico. |
-| Proposta di `get_atm_fees` | Ricava `network` dalle parole della domanda. Se è riconoscibile una sola rete usa `own` o `other`. Altrimenti manda `None` per ottenere entrambe. |
-| Risultato con `reference` o `receipt` | Restituisce subito il riepilogo o la ricevuta al chiamante. |
-| Uno o più risultati testuali | Restituisce i messaggi dei tool, separati da una riga vuota. Una risposta applicativa `ok=False` può essere uno di questi messaggi, ad esempio un cambio non disponibile. |
-| Limite raggiunto | Restituisce l’ultimo errore rilevante o invita a riformulare. |
+Una chiamata a `clarify_request` produce un messaggio italiano scelto in base al motivo proposto. Se il modello restituisce soltanto testo, il ciclo richiede una proposta di tool. Quando un tool MCP restituisce un risultato, l’harness usa il testo del backend o passa all’interfaccia l’eventuale riepilogo o ricevuta strutturata.
 
-Quando una lettura riesce, il testo prodotto dal backend va direttamente al cliente. Il modello può proporre più chiamate nello stesso passaggio. Il ciclo concatena gli esiti testuali di quel gruppo di chiamate e termina. I passaggi successivi servono soprattutto se occorre correggere una proposta o usare un tool che il modello aveva omesso.
-
-`supported_preview()` è il controllo usato per una proposta di bonifico con IBAN esplicito. Cerca una richiesta di trasferimento senza negazioni riconosciute, un insieme di IBAN che coincida con quello proposto, una valuta euro senza valuta estera e il nome del beneficiario per intero. Cerca gli importi dopo avere rimosso l’IBAN dal testo e confronta i valori convertiti in `Decimal`. «50,00€» e `"50.00"` valgono entrambi 50 euro. «50 euro oppure 70 euro» contiene due valori e viene respinto. Il controllo usa la domanda corrente. I dati di un bonifico esterno vanno quindi forniti insieme. Le espressioni regolari coprono le formulazioni previste dalla demo e possono richiedere una riformulazione con frasi più complesse.
+L’harness conserva le ultime due coppie domanda-risposta delle sole consultazioni ammesse alla memoria, per esempio cambio e conversione. IBAN, rubrica, movimenti e riepiloghi di bonifico restano fuori dalla cronologia. I log conservano le richieste, i passaggi del modello, la validazione e le chiamate eseguite con i dati identificativi filtrati.
 
 ### 4.4 `call_tool()`, decisione e recupero
 
@@ -356,7 +342,7 @@ Il ricaricamento può riprendere la sessione in memoria finché il processo API 
 Con il Conto Base appena creato, «Quanto ho sul conto?» segue questo percorso:
 
 1. L’API passa il testo a `Harness.run()` dopo i controlli di sessione.
-2. `requested_tools()` riconosce il saldo. `list_tools()` ricava lo schema e l’harness mostra solo `get_balance` al modello.
+2. `list_tools()` ricava gli schemi. L’harness offre il catalogo consentito e il modello propone `get_balance`.
 3. Se il modello propone `get_balance({})`, `call_tool()` lo inoltra via MCP. FastMCP chiama `Banking.balance()`, che apre SQLite in sola lettura e prende il saldo di `AC001` tramite il cliente `CL001`.
 4. Il server restituisce un `Result` con `message`. `cycle()` ne ricava il `Turn` con saldo `1250,00 EUR` e lo restituisce all’API. La coppia domanda-risposta può entrare nella memoria breve.
 
@@ -364,13 +350,13 @@ Con «Quanto costa un prelievo ATM di un’altra banca?» il percorso usa `get_a
 
 ### B. Cambio e conversione in due turni
 
-«Qual è il cambio euro dollaro?» apre la consultazione del tasso. Con la proposta `get_exchange_rate(base="EUR", quote="USD")`, il tool legge il riferimento sintetico più recente e restituisce `1 EUR = 1,1 USD`, la data e la fonte. Con «E 100 dollari quanti euro sono?» l’harness include domanda e risposta precedenti nei messaggi e restringe il catalogo a `convert_currency`. La proposta attesa usa `amount="100"`, `base="USD"`, `quote="EUR"`. Il database trova la coppia nel verso opposto e il codice calcola `100 / 1,10`, ottenendo `90,91 EUR` al centesimo. Questi passaggi sono riprodotti con un modello simulato in [test_harness.py](../tests/test_harness.py).
+«Qual è il cambio euro dollaro?» apre la consultazione del tasso. Con la proposta `get_exchange_rate(base="EUR", quote="USD")`, il tool legge il riferimento sintetico più recente e restituisce `1 EUR = 1,1 USD`, la data e la fonte. Con «E 100 dollari quanti euro sono?» l’harness include domanda e risposta precedenti nei messaggi. Il modello può così proporre `convert_currency` con le valute del contesto. La proposta attesa usa `amount="100"`, `base="USD"`, `quote="EUR"`. Il database trova la coppia nel verso opposto e il codice calcola `100 / 1,10`, ottenendo `90,91 EUR` al centesimo. Questi passaggi sono riprodotti con un modello simulato in [test_harness.py](../tests/test_harness.py).
 
 ### C. Bonifico da 50 euro a Studio Verdi
 
 | Passo | Funzioni coinvolte | Risultato atteso su un Conto Base appena popolato |
 | --- | --- | --- |
-| Richiesta «Fai un bonifico di 50 euro a Studio Verdi» | `Harness.respond()` → `preview_saved_contact()` → `list_beneficiaries` | Un solo contatto coincide con il nome della domanda. L’harness usa l’IBAN sintetico della rubrica e l’importo digitato. |
+| Richiesta «Fai un bonifico di 50 euro a Studio Verdi» | `Harness.cycle()` → `preview_transfer()` → `list_beneficiaries` | Un solo contatto coincide con il nome della domanda. L’harness usa l’IBAN sintetico della rubrica e l’importo digitato. |
 | Riepilogo | `preview_transfer` → `Banking.preview()` → `sqlite.own_account()` e `sqlite.active_fees()` | Importo 50,00 EUR, commissione 1,00 EUR, totale 51,00 EUR, validità di tre minuti. Il saldo resta 1.250,00 EUR fino alla conferma. |
 | Conferma esplicita | `Harness.decide()` → `execute_transfer` | L’harness autorizza il riferimento esatto. Il server verifica l’HMAC e usa i dati conservati. |
 | Contabilizzazione | `Banking.execute()` → `sqlite.book_transfer()` → `sqlite.receipt()` | `accounts.balance_cents` passa da `125000` a `119900`. Vengono salvati un bonifico con `amount_cents=5000`, `fee_cents=100` e un movimento di `-5100` con causale `Bonifico a Studio Verdi`. |
