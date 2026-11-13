@@ -15,8 +15,11 @@ CREATE TABLE accounts (
     customer_id TEXT NOT NULL UNIQUE REFERENCES customers(id),
     plan_id TEXT NOT NULL REFERENCES fee_plans(id),
     currency TEXT NOT NULL CHECK (currency = 'EUR'),
-    balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0)
+    balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0),
+    iban TEXT CHECK (length(iban) = 27)
 );
+
+CREATE UNIQUE INDEX accounts_by_iban ON accounts(iban);
 
 CREATE TABLE fees (
     plan_id TEXT NOT NULL REFERENCES fee_plans(id),

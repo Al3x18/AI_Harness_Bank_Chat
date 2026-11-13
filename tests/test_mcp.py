@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from conftest import DEMO_IBAN, KEY, session
 
+from bank_chat.backend.banking import valid_iban
+from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
 from bank_chat.backend.mcp_server import Result
 
 
@@ -24,10 +26,17 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             for client, amount in [(base, "1250,00 EUR"), (plus, "22,00 EUR")]:
                 balance = await client.call_tool("get_balance", {})
                 assert amount in balance.structuredContent["message"]
+            for client, account in [(base, "AC001"), (plus, "AC002")]:
+                iban = valid_iban(DEMO_ACCOUNT_IBANS[account])
+                result = await client.call_tool("get_account_iban", {})
+                assert (
+                    result.structuredContent["message"]
+                    == f"IBAN del conto •••{account[-3:]}: {iban}"
+                )
             rows = await plus.call_tool("list_movements", {"limit": 1})
             assert "-8,00 EUR" in rows.structuredContent["message"]
             catalog = (await base.list_tools()).tools
-            assert len(catalog) == 10
+            assert len(catalog) == 11
             assert all(item.outputSchema is not None for item in catalog)
             balance_tool = next(item for item in catalog if item.name == "get_balance")
             assert not balance_tool.inputSchema["properties"]

@@ -38,3 +38,4 @@ ATM di altre banche in Italia: 0,50 EUR, dal 2026-10-14
 2026-11-13 16:05:38 UTC | INFO | Token | ingresso=915 uscita=44
 2026-11-13 16:05:38 UTC | INFO | Risposta | Posso consultare saldo, movimenti, rubrica, commissioni ATM, assistenza e cambi e preparare un bonifico simulato.
 2026-11-13 16:05:38 UTC | INFO | Durata richiesta | 4.02 s
+2026-11-13 16:12:53 UTC | INFO | Fine sessione demo

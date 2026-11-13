@@ -75,6 +75,11 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         return reply(banking.balance)
 
     @server.tool()
+    def get_account_iban() -> Result:
+        """Legge l’IBAN del proprio conto. Usalo per richieste come «Sai dirmi il mio IBAN?»."""
+        return reply(banking.account_iban)
+
+    @server.tool()
     def list_beneficiaries() -> Result:
         """Elenca i nomi e gli IBAN nella rubrica del cliente della sessione."""
         try:

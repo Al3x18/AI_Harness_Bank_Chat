@@ -11,6 +11,11 @@ from faker import Faker
 
 from bank_chat.backend.database.sqlite import DEFAULT_DB, connect
 
+# ABI e CAB a zero e cifre di controllo valide, come per la rubrica demo.
+DEMO_ACCOUNT_IBANS = {
+    "AC001": "IT56A0000000000000000000001",
+    "AC002": "IT29A0000000000000000000002",
+}
 DEMO_CONTACTS = {
     "CL001": ("Francesco Rossi", "Giulia Bianchi", "Studio Verdi"),
     "CL002": ("Elena Moretti", "Luca Ferri", "Marina Riva"),
@@ -40,6 +45,16 @@ def prepare_beneficiaries(connection: sqlite3.Connection) -> None:
 def upgrade_database(path: Path) -> None:
     """Aggiorna una demo esistente in una transazione, conservando saldi e movimenti."""
     with connect(path, write=True) as connection:
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(accounts)")}
+        if "iban" not in columns:
+            connection.execute(
+                "ALTER TABLE accounts ADD COLUMN iban TEXT CHECK (length(iban) = 27)"
+            )
+        connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_iban ON accounts(iban)")
+        connection.executemany(
+            "UPDATE accounts SET iban = ? WHERE id = ? AND iban IS NULL",
+            [(iban, account) for account, iban in DEMO_ACCOUNT_IBANS.items()],
+        )
         prepare_beneficiaries(connection)
         for account, (credit, debit) in DEMO_MOVEMENTS.items():
             connection.executemany(
@@ -87,8 +102,12 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         "INSERT INTO fee_plans VALUES (?, ?)", [("BASE", "Conto Base"), ("PLUS", "Conto Plus")]
     )
     connection.executemany(
-        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?)",
-        [("AC001", "CL001", "BASE", "EUR", 125_000), ("AC002", "CL002", "PLUS", "EUR", 2200)],
+        "INSERT INTO accounts (id, customer_id, plan_id, currency, balance_cents, iban) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("AC001", "CL001", "BASE", "EUR", 125_000, DEMO_ACCOUNT_IBANS["AC001"]),
+            ("AC002", "CL002", "PLUS", "EUR", 2200, DEMO_ACCOUNT_IBANS["AC002"]),
+        ],
     )
     connection.executemany(
         "INSERT INTO fees VALUES (?, ?, ?, ?, NULL, ?)",

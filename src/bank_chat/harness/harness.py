@@ -31,6 +31,7 @@ TOOL_TIMEOUT = 10
 WRITE_TOOL = "execute_transfer"
 PREVIEW_TOOL = "preview_transfer"
 CONTACT_TOOL = "list_beneficiaries"
+ACCOUNT_IBAN_TOOL = "get_account_iban"
 MCP_ERRORS = (
     McpError,
     BrokenResourceError,
@@ -46,6 +47,19 @@ IBAN = re.compile(
 )
 IBAN_START = re.compile(r"\bIT[ \t]*[0-9]", re.I)
 IBAN_WORD = re.compile(r"\biban\b", re.I)
+OWN_IBAN = re.compile(
+    r"\bmio\s+(?:codice\s+)?iban\b|"
+    r"\biban\s+(?:del\s+(?:mio\s+)?conto|associato\s+al\s+mio\s+conto|personale)\b|"
+    r"\b(?:le\s+mie|mie)\s+coordinate\s+bancarie\b|"
+    r"\bcoordinate(?:\s+bancarie)?\s+del\s+(?:mio\s+)?conto\b|"
+    r"\biban\s+(?:devo|posso)\s+(?:dare|fornire|comunicare|indicare)\b|"
+    r"\b(?:mostrami|mostrarmi|dimmi|dirmi|dammi|darmi|scrivimi|visualizza|"
+    r"dove\s+trovo|quale?\s+[èe])\s+"
+    r"(?:il\s+|l['’]\s*)?(?:codice\s+)?iban\b"
+    r"(?:\s*,?\s*(?:per\s+favore|grazie))?[\s.!?]*$|^iban[\s.!?]*$",
+    re.I,
+)
+INCOMING_TRANSFER = re.compile(r"\b(?:per\s+)?ricever\w*\s+(?:un\s+)?bonific\w*\b", re.I)
 AMOUNT = re.compile(r"(?<![\w.,+-])[0-9]+(?:[.,][0-9]+)?(?![\w.,])")
 TRANSFER_WORD = re.compile(r"\b(?:bonific\w*|trasfer\w*|manda\w*|invi\w*)\b", re.I)
 NEGATION = re.compile(r"\b(?:non|annull\w*|evita\w*|senza|simula solo)\b", re.I)
@@ -81,13 +95,22 @@ TOPICS = (
     (re.compile(r"\b(?:assistenza|contatt\w*|orar\w*|sportell\w*)\b", re.I), {"get_bank_info"}),
 )
 FX = re.compile(r"\b(?:cambi[oa]|convert\w*|valut\w*|eur|euro)\b|€", re.I)
-CONVERSION = re.compile(r"\b(?:convert\w*|valgono|equival\w*|ammonter\w*|quanto|quanti)\b", re.I)
+RATE_REQUEST = re.compile(r"\b(?:tass[oi]|quotazion\w*)\b", re.I)
+CONVERSION = re.compile(
+    r"\b(?:convert\w*|cambi[ao]|cambiare|valgono|equival\w*|ammonter\w*|quanto|quanti)\b", re.I
+)
+MOVEMENT_LIMIT_HINT = (
+    "Il parametro limit di list_movements deve essere un intero JSON. "
+    'Per la sola ultima transazione usa {"limit": 1}.'
+)
 CAPABILITIES = (
-    "Posso consultare saldo, movimenti, rubrica, commissioni ATM, assistenza e cambi "
+    "Posso consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
+    "assistenza e cambi "
     "e preparare un bonifico simulato."
 )
 SYSTEM = """Sei l'assistente di una banca dimostrativa. Rispondi in italiano.
 Usa gli strumenti per saldo, movimenti, commissioni, informazioni, cambio e conversioni.
+Per leggere l’IBAN del conto corrente usa get_account_iban senza argomenti.
 Per il cambio usa i codici delle valute e la coppia della conversazione se esplicita.
 I dati del conto riguardano soltanto il cliente della sessione. Per altri conti, rifiuta.
 Per domande generiche spiega in breve cosa puoi fare. Investimenti e altri servizi
@@ -194,15 +217,28 @@ def preview_turn(result: Result) -> Turn:
 
 def requested_tools(question: str) -> set[str]:
     """Restringe il catalogo quando la domanda indica un argomento riconoscibile."""
+    without_incoming = INCOMING_TRANSFER.sub("", question).strip()
+    if (
+        OWN_IBAN.search(without_incoming)
+        and not NEGATION.search(question)
+        and not ADDRESS_BOOK.search(question)
+        and not TRANSFER_WORD.search(without_incoming)
+        and not IBAN.search(question)
+    ):
+        return {ACCOUNT_IBAN_TOOL}
     if TRANSFER_WORD.search(question) and (IBAN.search(question) or EUROS.search(question)):
         return {PREVIEW_TOOL}
     for pattern, names in TOPICS:
         if pattern.search(question):
             return names
     if FX.search(question) or FOREIGN_MONEY.search(question):
-        if AMOUNT.search(question) and CONVERSION.search(question):
+        if (
+            AMOUNT.search(question)
+            and not RATE_REQUEST.search(question)
+            and CONVERSION.search(question)
+        ):
             return {"convert_currency"}
-        return {"get_exchange_rate", "convert_currency"}
+        return {"get_exchange_rate"}
     return set()
 
 
@@ -246,6 +282,8 @@ class Harness:
             len(question) <= 1500
             and not TRANSFER_WORD.search(question)
             and not ADDRESS_BOOK.search(question)
+            and not IBAN.search(question)
+            and not IBAN.search(result.text)
             and result.pending_reference is None
         ):
             self.history.extend(
@@ -302,7 +340,8 @@ class Harness:
                     },
                 }
                 for tool in catalog
-                if tool.name not in PRIVATE_TOOLS and (not selected or tool.name in selected)
+                if tool.name not in PRIVATE_TOOLS
+                and (tool.name in selected or (not selected and tool.name != ACCOUNT_IBAN_TOOL))
             }
             result = await self.cycle(question, tools, require_tool=bool(selected))
             self.pending_reference = result.pending_reference
@@ -367,8 +406,11 @@ class Harness:
 
     async def cycle(self, question: str, tools: dict[str, dict], *, require_tool: bool) -> Turn:
         """Consulta il modello entro limiti espliciti e inoltra solo tool disponibili."""
+        instructions = SYSTEM
+        if set(tools) == {"list_movements"}:
+            instructions += f"\n{MOVEMENT_LIMIT_HINT}"
         messages = [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": instructions},
             *self.history,
             {"role": "user", "content": question},
         ]
@@ -390,7 +432,11 @@ class Harness:
                 messages.append(
                     {
                         "role": "user",
-                        "content": "Usa lo strumento per rispondere alla domanda precedente.",
+                        "content": (
+                            f"Chiama {ACCOUNT_IBAN_TOOL} senza argomenti per leggere l’IBAN."
+                            if set(tools) == {ACCOUNT_IBAN_TOOL}
+                            else "Usa lo strumento per rispondere alla domanda precedente."
+                        ),
                     }
                 )
                 continue
@@ -416,6 +462,9 @@ class Harness:
                 ):
                     last_error = "Strumento indisponibile o parametri non validi."
                     self.log.warning("Proposta rifiutata | %s", name)
+                elif name == "list_movements" and type(arguments.get("limit", 5)) is not int:
+                    last_error = MOVEMENT_LIMIT_HINT
+                    self.log.warning("Proposta rifiutata | %s | limit non intero", name)
                 else:
                     if name == "get_atm_fees":
                         # Senza una rete esplicita mostra entrambe le tariffe del piano.

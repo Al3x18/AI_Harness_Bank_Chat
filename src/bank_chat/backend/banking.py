@@ -173,6 +173,16 @@ class Banking:
                 plan=account["plan_name"],
             )
 
+    def account_iban(self) -> str:
+        """Mostra l’IBAN conservato per il conto della sessione."""
+        with sqlite.connect(self.path) as connection:
+            account = self.account(connection)
+            if "iban" not in account.keys() or not account["iban"]:
+                raise BankError(
+                    "IBAN non disponibile. Aggiorna il database con bank-chat-seed --upgrade."
+                )
+            return f"IBAN del conto •••{account['id'][-3:]}: {account['iban']}"
+
     def beneficiaries(self) -> list[Beneficiary]:
         """Restituisce i contatti del solo cliente associato al processo MCP."""
         with sqlite.connect(self.path) as connection:

@@ -8,8 +8,10 @@ import pytest
 from anyio import BrokenResourceError
 from conftest import DEMO_IBAN, KEY, session
 
+from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
+from bank_chat.backend.database.sqlite import connect
 from bank_chat.harness.ai_model import ModelReply, load_settings
-from bank_chat.harness.harness import Harness, logged, supported_preview
+from bank_chat.harness.harness import Harness, logged, requested_tools, supported_preview
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
 PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}
@@ -98,8 +100,10 @@ def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
             rate = await harness.run("Qual è il cambio euro dollaro?")
             assert "1,1 USD" in rate.text and "2,03" not in rate.text
+            assert [tool["function"]["name"] for tool in model.tools[0]] == ["get_exchange_rate"]
             converted = await harness.run("E 100 dollari quanti euro sono?")
             assert "90,91 EUR" in converted.text
+            assert [tool["function"]["name"] for tool in model.tools[-1]] == ["convert_currency"]
             assert model.messages[-1][1]["content"] == "Qual è il cambio euro dollaro?"
             assert model.messages[-1][2]["content"] == rate.text
 
@@ -168,6 +172,46 @@ def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
     asyncio.run(check())
 
 
+@pytest.mark.use_case("UC02")
+def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> None:
+    """Chiede di correggere un limite a oggetto prima di invocare MCP."""
+
+    async def check() -> None:
+        model = Scripted(
+            proposal("list_movements", {"limit": {"type": "integer", "value": 1}}),
+            proposal("list_movements", {"limit": 1}),
+        )
+        async with session(db_path, "CL002") as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            result = await harness.run("Mostrami soltanto l’ultima transazione.")
+            assert "Pagamento carta · Coop" in result.text
+            assert "Rimborso cena" not in result.text
+            feedback = model.messages[1][-1]
+            assert feedback["role"] == "tool"
+            assert "intero JSON" in feedback["content"] and '{"limit": 1}' in feedback["content"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Mi dai le coordinate del conto?", {"get_account_iban"}),
+        ("Dove trovo l’IBAN per ricevere un bonifico?", {"get_account_iban"}),
+        ("Quale IBAN devo dare a chi vuole pagarmi?", {"get_account_iban"}),
+        ("Scrivimi l’IBAN, per favore.", {"get_account_iban"}),
+        ("Cambio da euro a yen giapponesi?", {"get_exchange_rate"}),
+        ("Quanto valgono 100 euro in yen?", {"convert_currency"}),
+        ("Cambia 100 euro in yen", {"convert_currency"}),
+        ("Come faccio un bonifico al mio IBAN?", {"preview_transfer"}),
+        ("Mostrami l’IBAN di Studio Verdi", set()),
+    ],
+)
+def test_selects_tools_for_iban_variants_and_currency_requests(question, expected) -> None:
+    """Espone al modello il solo strumento pertinente alla richiesta riconosciuta."""
+    assert requested_tools(question) == expected
+
+
 def test_sanitizes_sensitive_fields_in_logs() -> None:
     """Maschera IBAN e autorizzazione anche dentro le strutture dei messaggi."""
     value = logged(
@@ -178,6 +222,47 @@ def test_sanitizes_sensitive_fields_in_logs() -> None:
         ]
     )
     assert DEMO_IBAN not in value and "segreto" not in value and "Mario Rossi" not in value
+
+
+@pytest.mark.use_case("UC02")
+def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
+    db_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Legge il conto corrente e lascia l’IBAN fuori dal contesto del modello."""
+
+    async def check() -> None:
+        """Confronta i due profili e controlla la cronologia e il catalogo del modello."""
+        async with session(db_path) as base, session(db_path, "CL002") as plus:
+            iban_call = proposal("get_account_iban", {})
+            plus_iban = DEMO_ACCOUNT_IBANS["AC002"]
+            model = Scripted(ModelReply(text=f"Il tuo IBAN è {plus_iban}"), iban_call, ModelReply())
+            plus_model = Scripted(iban_call, iban_call, iban_call)
+            first = Harness(model, base, KEY, logging.getLogger("test"))
+            second = Harness(plus_model, plus, KEY, logging.getLogger("test"))
+            with connect(db_path, write=True) as db:
+                db.execute("UPDATE accounts SET iban = ? WHERE id = 'AC001'", (DEMO_IBAN,))
+            result = await first.run("Mostrami il mio IBAN")
+            assert DEMO_IBAN in result.text and plus_iban not in result.text
+            result = await second.run("Mostrami l’IBAN del mio conto")
+            assert plus_iban in result.text and DEMO_IBAN not in result.text
+            result = await second.run("sai dirmi il mio iban?")
+            assert plus_iban in result.text
+            result = await second.run("Puoi dirmi il mio IBAN per ricevere un bonifico?")
+            assert plus_iban in result.text
+            assert not first.history and not second.history
+            assert len(model.messages) == 2 and len(plus_model.messages) == 3
+            assert "Chiama get_account_iban" in model.messages[1][-1]["content"]
+            for tools in [*model.tools, *plus_model.tools]:
+                assert [item["function"]["name"] for item in tools] == ["get_account_iban"]
+            refusal = await first.run("Qual è l’IBAN di un altro cliente?")
+            assert "soltanto il conto" in refusal.text
+            await first.run("Ciao")
+            assert "get_account_iban" not in {tool["function"]["name"] for tool in model.tools[-1]}
+            assert DEMO_IBAN not in caplog.text and plus_iban not in caplog.text
+            assert "[IBAN mascherato]" in caplog.text
+
+    with caplog.at_level(logging.INFO, logger="test"):
+        asyncio.run(check())
 
 
 def test_model_can_be_changed_in_toml(tmp_path: Path) -> None:

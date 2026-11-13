@@ -94,6 +94,8 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
     bank.execute(proposal.reference, proposal)
     with sqlite.connect(db_path, write=True) as connection:
         connection.execute("DROP TABLE beneficiaries")
+        connection.execute("DROP INDEX accounts_by_iban")
+        connection.execute("ALTER TABLE accounts DROP COLUMN iban")
         connection.execute("UPDATE movements SET description = 'Acquisto simulato' WHERE id = 2")
         connection.execute(
             "UPDATE movements SET description = 'Bonifico simulato' WHERE transfer_reference = ?",
@@ -107,5 +109,6 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
     assert len(bank.beneficiaries()) == 3
     assert len(Banking(db_path, "CL002").beneficiaries()) == 3
     with sqlite.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(DISTINCT iban) FROM accounts").fetchone()[0] == 2
         assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5
         assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1

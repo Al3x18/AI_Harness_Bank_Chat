@@ -1,6 +1,6 @@
 # AI Harness Bank Chat
 
-Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, movimenti, rubrica, commissioni ATM e tassi di cambio. I dati sono sintetici. I bonifici simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
+Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM e tassi di cambio. I dati sono sintetici. I bonifici simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
 
 La demo si usa da terminale o dal browser. Entrambe le interfacce usano lo stesso harness, che invoca gli strumenti bancari esposti da FastMCP. FastAPI serve la chat React e SQLite conserva i dati della demo.
 
@@ -36,7 +36,7 @@ ollama pull qwen2.5:3b
 bank-chat-seed
 ```
 
-Eseguire `bank-chat-seed` solo al primo avvio. SQLite salva il database in `data/runtime/bank.sqlite3`. Per una demo precedente alla rubrica si può aggiornare il database con `bank-chat-seed --upgrade`.
+Eseguire `bank-chat-seed` solo al primo avvio. SQLite salva il database in `data/runtime/bank.sqlite3`. Per aggiungere rubrica e IBAN del conto a un database demo precedente, eseguire `bank-chat-seed --upgrade` nel venv. L’aggiornamento conserva saldi e bonifici.
 
 ### CLI
 
@@ -64,23 +64,23 @@ Aprire [http://127.0.0.1:8000](http://127.0.0.1:8000). Ai lanci successivi basta
 Con Ollama in esecuzione, scegliere una delle due modalità. Per la chat da terminale usare il comando seguente.
 
 ```sh
-python3 fire-up.py -cli
+python3 fire-up.py --cli
 ```
 
 Per la chat nel browser, avviare il server web.
 
 ```sh
-python3 fire-up.py -web-ui
+python3 fire-up.py --web-ui
 ```
 
-Su Windows usare `py -3.12 fire-up.py -cli` o `py -3.12 fire-up.py -web-ui`.
+Su Windows usare `py -3.12 fire-up.py --cli` o `py -3.12 fire-up.py --web-ui`.
 
-Lo script crea `.venv` se manca, installa le dipendenze della modalità scelta, scarica il modello configurato se assente e crea il database sintetico al primo avvio. `-cli` apre il prompt del cliente. `-web-ui` compila React e avvia il server su [http://127.0.0.1:8000](http://127.0.0.1:8000). Senza opzioni si avvia la chat web. `-h` mostra le opzioni.
+Lo script crea `.venv` se manca, installa le dipendenze della modalità scelta, scarica il modello configurato se assente e crea il database sintetico al primo avvio. `--cli` apre il prompt del cliente. `--web-ui` compila React e avvia il server su [http://127.0.0.1:8000](http://127.0.0.1:8000). Senza opzioni si avvia la chat web. `-h` mostra le opzioni.
 
 Ai lanci successivi vengono riutilizzati i dati già salvati, compresi saldi, movimenti e bonifici. Per uscire dalla CLI usare `/esci`. Per fermare il server web usare `Ctrl+C`.
 
 ## Provare la demo
 
-Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?» o «Mostrami la mia rubrica». Per provare una scrittura, chiedere «Fai un bonifico di 25 euro a Francesco Rossi» e controllare il riepilogo prima di confermare. Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo.
+Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?», «Qual è il mio IBAN?» o «Mostrami la mia rubrica». Per provare una scrittura, chiedere «Fai un bonifico di 25 euro a Francesco Rossi» e controllare il riepilogo prima di confermare. Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo.
 
 Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione sono in `logs/`.

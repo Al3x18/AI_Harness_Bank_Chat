@@ -55,8 +55,8 @@ def main() -> None:
     """Prepara le risorse condivise e avvia l’interfaccia scelta."""
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("-cli", dest="web", action="store_false", help="avvia la CLI")
-    modes.add_argument("-web-ui", dest="web", action="store_true", help="avvia la chat web")
+    modes.add_argument("--cli", dest="web", action="store_false", help="avvia la CLI")
+    modes.add_argument("--web-ui", dest="web", action="store_true", help="avvia la chat web")
     parser.set_defaults(web=True)
     args = parser.parse_args()
 

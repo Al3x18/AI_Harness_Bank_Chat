@@ -11,7 +11,8 @@ from bank_chat.harness.harness import Harness
 from bank_chat.harness.session import DEMO_PROFILES, open_session
 
 HELP = (
-    "Puoi consultare saldo, movimenti, rubrica, commissioni ATM, assistenza e cambi.\n"
+    "Puoi consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
+    "assistenza e cambi.\n"
     "Puoi anche preparare un bonifico in euro e decidere se confermarlo.\n"
     "Comandi: /aiuto, /ricevuta <riferimento>, /esci."
 )
