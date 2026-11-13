@@ -9,6 +9,7 @@ description = "Demo universitaria di un harness agentico MCP per l'home banking"
 requires-python = ">=3.12"
 dependencies = [
   "mcp==1.30.0",
+  "jsonschema>=4.20,<5",
   "ollama==0.6.3",
   "Faker==40.43.0",
   "pydantic>=2.11,<3",
