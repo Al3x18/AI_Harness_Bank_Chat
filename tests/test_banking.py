@@ -1,0 +1,87 @@
+"""Verifica regole e atomicità sotto errori e scritture parallele."""
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from conftest import DEMO_IBAN
+
+from bank_chat.backend import database
+from bank_chat.backend.banking import BankError, Banking
+from bank_chat.backend.seed import seed_database
+
+
+def test_seed_preserves_existing_database(db_path: Path) -> None:
+    """Il seed rifiuta una nuova inizializzazione sulla stessa destinazione."""
+    original = db_path.read_bytes()
+    with pytest.raises(FileExistsError):
+        seed_database(db_path)
+    assert db_path.read_bytes() == original
+
+
+@pytest.mark.use_case("UC06")
+def test_writing_with_two_confirmations_books_once(db_path: Path) -> None:
+    """Due scritture sullo stesso riferimento restituiscono una sola ricevuta."""
+    bank = Banking(db_path, "CL001")
+    reference = "a" * 32
+    proposal = bank.preview(reference, DEMO_IBAN, "Mario Rossi", "50")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(bank.execute, reference, proposal)
+        second = executor.submit(bank.execute, reference, proposal)
+        assert first.result() == second.result()
+    assert "1199,00 EUR" in bank.balance()
+    with database.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1
+
+
+@pytest.mark.use_case("UC06")
+def test_cannot_overspend_with_distinct_confirmations(db_path: Path) -> None:
+    """Una seconda proposta perde validità se il primo addebito consuma i fondi."""
+    bank = Banking(db_path, "CL001")
+    one = bank.preview("a" * 32, DEMO_IBAN, "Mario Rossi", "700")
+    two = bank.preview("b" * 32, DEMO_IBAN, "Mario Rossi", "700")
+    bank.execute(one.reference, one)
+    with pytest.raises(BankError, match="Saldo insufficiente"):
+        bank.execute(two.reference, two)
+    assert "549,00 EUR" in bank.balance()
+
+
+@pytest.mark.use_case("UC06")
+def test_expired_or_changed_fee_proposals_are_rejected(db_path: Path) -> None:
+    """Scadenza e variazione delle commissioni richiedono un nuovo riepilogo."""
+    bank = Banking(db_path, "CL001")
+    proposal = bank.preview("c" * 32, DEMO_IBAN, "Mario Rossi", "50")
+    expired = replace(proposal, expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    with pytest.raises(BankError, match="scaduto"):
+        bank.execute(proposal.reference, expired)
+    with database.connect(db_path, write=True) as connection:
+        connection.execute(
+            "UPDATE fees SET amount_cents = 200 WHERE plan_id = 'BASE' AND operation = 'transfer'"
+        )
+    with pytest.raises(BankError, match="commissione è cambiata"):
+        bank.execute(proposal.reference, proposal)
+    assert "1250,00 EUR" in bank.balance()
+
+
+@pytest.mark.use_case("UC06")
+def test_movement_failure_rolls_back_balance_and_transfer(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un errore a metà della scrittura lascia tutte le tabelle nello stato iniziale."""
+    bank = Banking(db_path, "CL001")
+    proposal = bank.preview("a" * 32, DEMO_IBAN, "Mario Rossi", "50")
+
+    def interrupted(connection: sqlite3.Connection, account_id: str, *args: object) -> bool:
+        """Interrompe la transazione dopo una modifica al saldo."""
+        connection.execute("UPDATE accounts SET balance_cents = 0 WHERE id = ?", (account_id,))
+        raise sqlite3.OperationalError("interruzione simulata")
+
+    monkeypatch.setattr(database, "book_transfer", interrupted)
+    with pytest.raises(sqlite3.OperationalError, match="simulata"):
+        bank.execute(proposal.reference, proposal)
+    assert "1250,00 EUR" in bank.balance()
+    with database.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0

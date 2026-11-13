@@ -1,0 +1,97 @@
+"""Verifica gli schemi e gli effetti dei tool attraverso il protocollo reale."""
+
+import asyncio
+import hmac
+from pathlib import Path
+
+import pytest
+from conftest import DEMO_IBAN, KEY, session
+
+from bank_chat.backend.mcp_server import Result
+
+
+@pytest.mark.use_case("UC01")
+@pytest.mark.use_case("UC02")
+def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> None:
+    """Intercala le richieste di due clienti contemporaneamente connessi."""
+
+    async def check() -> None:
+        """Confronta saldo, movimenti e schema di ciascuna sessione."""
+        async with session(db_path) as base, session(db_path, "CL002") as plus:
+            one = await base.call_tool("get_profile", {})
+            two = await plus.call_tool("get_profile", {})
+            assert one.structuredContent["message"] != two.structuredContent["message"]
+            for client, amount in [(base, "1250,00 EUR"), (plus, "22,00 EUR")]:
+                balance = await client.call_tool("get_balance", {})
+                assert amount in balance.structuredContent["message"]
+            rows = await plus.call_tool("list_movements", {"limit": 1})
+            assert "-8,00 EUR" in rows.structuredContent["message"]
+            catalog = (await base.list_tools()).tools
+            assert len(catalog) == 9
+            assert all(item.outputSchema is not None for item in catalog)
+            balance_tool = next(item for item in catalog if item.name == "get_balance")
+            assert not balance_tool.inputSchema["properties"]
+            invented = await plus.call_tool("non_esiste", {})
+            assert invented.isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC03")
+@pytest.mark.use_case("UC04")
+def test_fees_calculation_and_catalogue(db_path: Path) -> None:
+    """Verifica che i dati del piano e l’aritmetica provengano dal backend."""
+
+    async def check() -> None:
+        """Invoca le consultazioni e alcuni parametri non validi."""
+        async with session(db_path, "CL002") as client:
+            for tool, params, text in [
+                ("get_atm_fees", {}, "0,50 EUR"),
+                ("get_bank_info", {"topic": "assistenza"}, "Catalogo Banca Demo"),
+                ("get_exchange_rate", {"base": "EUR", "quote": "USD"}, "1,1 USD"),
+                ("convert_currency", {"base": "USD", "quote": "EUR", "amount": "100"}, "90,91 EUR"),
+                ("get_exchange_rate", {"base": "EUR", "quote": "JPY"}, "Nessun tasso"),
+            ]:
+                result = await client.call_tool(tool, params)
+                assert text in result.structuredContent["message"]
+            invalid = await client.call_tool("list_movements", {"limit": 100})
+            assert invalid.isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC05")
+@pytest.mark.use_case("UC06")
+def test_transfer_requires_correct_key_and_profile(db_path: Path) -> None:
+    """Controlla che anteprima, altra sessione e firma estranea siano innocue."""
+
+    async def check() -> None:
+        """Esegue la scrittura autorizzata e verifica la ricevuta ripetuta."""
+        async with session(db_path) as base, session(db_path, "CL002") as plus:
+            arguments = {"iban": DEMO_IBAN, "beneficiary": "Mario Rossi", "amount": "50"}
+            poor = await plus.call_tool("preview_transfer", arguments)
+            assert "Saldo insufficiente" in poor.structuredContent["message"]
+            raw = await base.call_tool("preview_transfer", arguments)
+            preview = Result.model_validate(raw.structuredContent)
+            assert preview.ok and "51,00 EUR" in preview.message
+            before = await base.call_tool("get_balance", {})
+            assert "1250,00 EUR" in before.structuredContent["message"]
+            reference = preview.reference
+            signature = hmac.digest(KEY.encode(), reference.encode(), "sha256").hex()
+            bad = await base.call_tool(
+                "execute_transfer", {"reference": reference, "authorization": "errata"}
+            )
+            assert not bad.structuredContent["ok"]
+            parameters = {"reference": reference, "authorization": signature}
+            foreign = await plus.call_tool("execute_transfer", parameters)
+            assert not foreign.structuredContent["ok"]
+            first = await base.call_tool("execute_transfer", parameters)
+            repeat = await base.call_tool("execute_transfer", parameters)
+            assert first.structuredContent == repeat.structuredContent
+            assert first.structuredContent["ok"]
+            hidden = await plus.call_tool("list_movements", {"reference": reference})
+            assert not hidden.structuredContent["ok"]
+            after = await base.call_tool("get_balance", {})
+            assert "1199,00 EUR" in after.structuredContent["message"]
+
+    asyncio.run(check())
