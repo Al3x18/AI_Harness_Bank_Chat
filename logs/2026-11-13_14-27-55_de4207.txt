@@ -62,3 +62,4 @@ Totale: 51,00 EUR
 Beneficiario: [omesso] | IBAN: •••0003
 Importo: 50,00 EUR | Commissione: 1,00 EUR
 Addebito totale: 51,00 EUR
+2026-11-13 14:58:08 UTC | INFO | Fine sessione demo
