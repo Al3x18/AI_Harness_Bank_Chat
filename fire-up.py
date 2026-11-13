@@ -1,0 +1,101 @@
+"""Prepara e avvia la demo da terminale o nel browser."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VENV = ROOT / ".venv"
+WEB = ROOT / "frontend" / "web"
+
+
+def install_if_changed(command: list[str], manifest: Path, stamp: Path) -> None:
+    """Riutilizza le dipendenze finché il file che le descrive resta uguale."""
+    current = manifest.read_bytes()
+    if stamp.is_file() and stamp.read_bytes() == current:
+        return
+    subprocess.run(command, cwd=ROOT, check=True)
+    stamp.write_bytes(current)
+
+
+def build_web() -> None:
+    """Installa le dipendenze JavaScript e compila l’interfaccia React."""
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if npm is None:
+        raise RuntimeError("Installa Node.js con npm. È consigliata la versione 24 LTS.")
+    install_if_changed(
+        [npm, "--prefix", str(WEB), "ci"],
+        WEB / "package-lock.json",
+        WEB / "node_modules" / ".bank-chat-lock.json",
+    )
+    subprocess.run([npm, "--prefix", str(WEB), "run", "build"], cwd=ROOT, check=True)
+
+
+def prepare_model() -> None:
+    """Verifica il servizio Ollama e scarica il modello configurato se manca."""
+    import tomllib
+
+    ollama = shutil.which("ollama")
+    if ollama is None:
+        raise RuntimeError("Installa Ollama e rendi disponibile il comando ollama nel terminale.")
+
+    with (ROOT / "config.toml").open("rb") as config:
+        model = tomllib.load(config)["model"]
+    env = {**os.environ, "OLLAMA_HOST": model["host"]}
+    if subprocess.run([ollama, "list"], env=env, stdout=subprocess.DEVNULL).returncode:
+        raise RuntimeError("Apri Ollama oppure esegui ollama serve, poi rilancia lo script.")
+    if subprocess.run([ollama, "show", model["name"]], env=env, capture_output=True).returncode:
+        subprocess.run([ollama, "pull", model["name"]], env=env, check=True)
+
+
+def main() -> None:
+    """Prepara le risorse condivise e avvia l’interfaccia scelta."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("-cli", dest="web", action="store_false", help="avvia la CLI")
+    modes.add_argument("-web-ui", dest="web", action="store_true", help="avvia la chat web")
+    parser.set_defaults(web=True)
+    args = parser.parse_args()
+
+    if sys.version_info < (3, 12):  # noqa: UP036 - Lo script può partire con il Python di sistema.
+        raise RuntimeError("Serve Python 3.12 o successivo.")
+
+    prepare_model()
+    python = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+    manifest = ROOT / "pyproject.toml"
+    web_stamp = VENV / "bank-chat-pyproject.toml"
+    pip = [str(python), "-m", "pip", "install", "-e"]
+    if args.web:
+        install_if_changed([*pip, ".[web]"], manifest, web_stamp)
+    elif not web_stamp.is_file() or web_stamp.read_bytes() != manifest.read_bytes():
+        # Le dipendenze web comprendono già quelle della CLI.
+        install_if_changed([*pip, "."], manifest, VENV / "bank-chat-cli-pyproject.toml")
+
+    # Il seed pubblica il file completo senza sovrascrivere i dati esistenti.
+    database = ROOT / "data" / "runtime" / "bank.sqlite3"
+    db_args = ["--db", str(database)]
+    if not database.is_file():
+        subprocess.run(
+            [str(python), "-m", "bank_chat.backend.database.seed", *db_args], cwd=ROOT, check=True
+        )
+
+    if args.web:
+        build_web()
+    module = "bank_chat.api.app" if args.web else "frontend.cli.app"
+    subprocess.run([str(python), "-m", module, *db_args], cwd=ROOT, check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"Avvio interrotto. Il comando precedente è uscito con codice {exc.returncode}.")
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        sys.exit(f"Impossibile avviare la demo. {exc}")
