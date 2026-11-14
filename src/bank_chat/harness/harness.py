@@ -113,6 +113,15 @@ For exchange rates always specify both base and quote. "Qual è il cambio euro d
 uses get_exchange_rate with {"base":"EUR","quote":"USD"}.
 "E 100 dollari quanti euro sono?" uses convert_currency with
 {"amount":"100","base":"USD","quote":"EUR"}. The units of the stated amount are the base.
+After a conversion request with an amount, a follow-up naming only a new currency
+asks to convert the same amount from the same base to the new target.
+Call convert_currency with all three arguments, even if the previous rate was unavailable.
+Example: the customer asked to convert 40 USD to JPY and the rate was unavailable.
+If the customer then asks for the amount in EUR, call convert_currency with
+{"amount":"40","base":"USD","quote":"EUR"}.
+Use get_exchange_rate only for a rate request without an amount to convert.
+Use the account balance as the amount only if the customer refers to it.
+If it is unclear which amount or currency the customer means, ask for clarification.
 Use list_beneficiaries to show the saved contacts (rubrica).
 For a transfer use preview_transfer with a beneficiary and amount, for example
 {"beneficiary":"Studio Verdi","amount":"50"}. Include iban only if the customer provides it.
@@ -496,6 +505,7 @@ class Harness:
             self.log.info("Proposte del modello | %s", logged(response.calls))
             messages.append({"role": "assistant", "content": "", "tool_calls": response.calls})
             results: list[str] = []
+            unavailable_rates: list[str] = []
             remember = True
             for call in response.calls:
                 attempts += 1
@@ -524,7 +534,22 @@ class Harness:
                         if result.receipt:
                             return receipt_turn(result, result.receipt.reference)
                         results.append(result.message)
-                        remember = remember and result.ok and name in HISTORY_TOOLS
+                        # Una quotazione assente lascia utile la domanda per il turno successivo.
+                        remember = remember and name in HISTORY_TOOLS and (
+                            result.ok or result.error_code == "rate_unavailable"
+                        )
+                        if result.error_code == "rate_unavailable" and isinstance(arguments, dict):
+                            # Conserva i parametri effettivi del tentativo per il prossimo turno.
+                            base, quote = arguments["base"], arguments["quote"]
+                            if name == "convert_currency":
+                                amount = arguments["amount"]
+                                unavailable_rates.append(
+                                    f"The customer asked to convert {amount} {base} to {quote}."
+                                )
+                            else:
+                                unavailable_rates.append(
+                                    f"The customer asked for the {base} to {quote} exchange rate."
+                                )
                         continue
                     last_error = "Lo strumento ha rifiutato i parametri."
                 self.log.warning("Proposta rifiutata | %s | %s", logged(name), last_error)
@@ -539,10 +564,13 @@ class Harness:
             if results:
                 reply = "\n\n".join(results)
                 if remember and not PARTIAL_IBAN.search(question):
+                    context_reply = reply
+                    if unavailable_rates:
+                        context_reply = "\n".join([*unavailable_rates, reply])
                     self.history = [
                         *self.history,
                         {"role": "user", "content": question},
-                        {"role": "assistant", "content": reply},
+                        {"role": "assistant", "content": context_reply},
                     ][-4:]
                 return Turn(reply)
         return Turn(last_error or "Limite di consultazioni raggiunto. Riformula la domanda.")

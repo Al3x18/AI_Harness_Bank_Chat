@@ -75,6 +75,10 @@ class BankError(ValueError):
     """Errore di dominio con un messaggio destinato al cliente."""
 
 
+class RateUnavailable(BankError):
+    """La coppia richiesta è valida ma nel dataset manca una quotazione."""
+
+
 def decimal_amount(value: str) -> Decimal:
     """Converte un importo esplicito con al massimo due cifre decimali.
 
@@ -362,14 +366,15 @@ class Banking:
             Testo con ultimo tasso non futuro, data e fonte; se amount è presente,
             anche l’importo convertito con arrotondamento ROUND_HALF_UP a due decimali.
         Errori:
-            BankError per coppia non disponibile o importo invalido. Può usare il tasso
-            inverso; il calcolo è informativo e non modifica i saldi.
+            RateUnavailable se manca il tasso, BankError se l’importo è invalido.
+            Può usare il tasso inverso. Il calcolo è informativo.
         """
         base, quote = base.strip().upper(), quote.strip().upper()
+        original = decimal_amount(amount) if amount is not None else None
         with sqlite.connect(self.path) as connection:
             row = sqlite.latest_rate(connection, base, quote, datetime.now(UTC).date().isoformat())
         if row is None:
-            raise BankError(f"Nessun tasso demo disponibile per {base}/{quote}.")
+            raise RateUnavailable(f"Nessun tasso demo disponibile per {base}/{quote}.")
         stored = Decimal(row["rate"])
         direct = row["base"] == base
         rate = stored if direct else Decimal(1) / stored
@@ -379,8 +384,7 @@ class Banking:
             f"{'' if direct else ' circa'}."
             f"\nData: {row['effective_on']} | Fonte: {row['source']} | Uso informativo."
         )
-        if amount is not None:
-            original = decimal_amount(amount)
+        if original is not None:
             # Per il verso inverso dividiamo per il tasso registrato con precisione piena.
             converted = original * stored if direct else original / stored
             converted = converted.quantize(CENT, rounding=ROUND_HALF_UP)
