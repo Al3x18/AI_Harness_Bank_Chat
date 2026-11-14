@@ -183,6 +183,45 @@ def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
     asyncio.run(check())
 
 
+@pytest.mark.use_case("UC04")
+def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
+    """Verifica la memoria del cambio con un database temporaneo e risposte simulate."""
+
+    async def check() -> None:
+        """Verifica il contesto inviato al modello e il risultato calcolato da MCP."""
+        model = Scripted(
+            proposal("get_balance", {}),
+            proposal("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "100"}),
+            proposal("convert_currency", {"base": "EUR", "quote": "USD", "amount": "100"}),
+            proposal("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "abc"}),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            balance = await harness.run("Quanto ho sul conto?")
+            question = "100 euro in sterline?"
+            unavailable = await harness.run(question)
+            assert "Nessun tasso demo disponibile per EUR/GBP" in unavailable.text
+
+            converted = await harness.run("E in dollari?")
+            assert "100,00 EUR ≈ 110,00 USD" in converted.text
+            context = [message["content"] for message in model.messages[2][1:]]
+            assert context[:3] == [
+                "Quanto ho sul conto?",
+                balance.text,
+                question,
+            ]
+            assert "convert 100 EUR to GBP" in context[3]
+            assert unavailable.text in context[3]
+            assert context[4:] == ["E in dollari?"]
+
+            history = harness.history.copy()
+            invalid = await harness.run("Converti abc euro in sterline")
+            assert "Indica un importo positivo" in invalid.text
+            assert harness.history == history
+
+    asyncio.run(check())
+
+
 @pytest.mark.use_case("UC06")
 def test_lost_write_response_recovers_single_receipt(db_path: Path) -> None:
     """Simula la perdita del risultato dopo la registrazione del bonifico.
