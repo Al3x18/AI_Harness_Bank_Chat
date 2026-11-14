@@ -90,7 +90,7 @@ Per seguire una prima richiesta, partire da `api/app.py` nelle funzioni `start()
 5. `yield` consegna al chiamante la coppia `(Harness, percorso_log)`. Mentre il chiamante usa l’harness, client e processo MCP restano aperti.
 6. All’uscita dal contesto asincrono vengono chiusi la sessione e il trasporto MCP. I `finally` chiudono il client Ollama, scrivono la fine della sessione e chiudono il gestore del log.
 
-Il profilo usato nell’apertura di una chat viene letto da `Harness.profile()`. Il metodo chiama direttamente `get_profile`, controlla l’esito MCP e valida `structuredContent` come `Result`. Se manca un profilo valido solleva un errore. `profile_name()` restituisce il solo nome. Entrambi operano fuori dal ciclo di generazione del modello. [Sorgente della sessione](../src/bank_chat/harness/session.py) · [Sorgente dell’harness](../src/bank_chat/harness/harness.py)
+Il profilo usato nell’apertura di una chat viene letto da `Harness.profile()`. Il metodo chiama direttamente `get_profile`, controlla l’esito MCP e valida `structuredContent` come `Result`. Se manca un profilo valido solleva un errore. La CLI legge il nome dall’attributo `name` del profilo. La lettura avviene fuori dal ciclo di generazione del modello. [Sorgente della sessione](../src/bank_chat/harness/session.py) · [Sorgente dell’harness](../src/bank_chat/harness/harness.py)
 
 <a id="modello"></a>
 ## 3. Configurazione e adattatore Ollama
@@ -113,12 +113,11 @@ I valori vengono caricati all’avvio. Il cambio di `name` seleziona un altro mo
 
 `Model` è il contratto con il metodo asincrono `complete(messages, tools)`. `OllamaModel.__init__()` crea un `AsyncClient`. `complete()` gli invia il modello, i messaggi, gli schemi dei tool e le opzioni del TOML con `stream=False`. Poi restituisce una `ModelReply` con questi campi:
 
-- `text` contiene il testo restituito dal servizio, ripulito dagli eventuali blocchi delimitati da `<think>` secondo la logica del metodo.
 - `calls` contiene le tool call convertite in dizionari con `model_dump()`.
 - `input_tokens` e `output_tokens` riportano i conteggi forniti da Ollama, se presenti.
 - `truncated` diventa vero quando Ollama restituisce `done_reason == "length"`.
 
-Se il servizio risponde 404, `ModelError` suggerisce il comando per scaricare il modello configurato. Gli altri errori HTTP producono un messaggio con il codice restituito. Gli errori di connessione e timeout producono il messaggio che invita a verificare l’avvio di Ollama. `close()` rilascia il client HTTP. Il ciclo dell’harness usa `calls` e gli indicatori di esecuzione. Il testo libero in `ModelReply.text` viene conservato nella struttura dell’adattatore e il ciclo costruisce la risposta finale dai risultati dei tool o dai propri messaggi. [Sorgente dell’adattatore](../src/bank_chat/harness/ai_model.py)
+Se il servizio risponde 404, `ModelError` suggerisce il comando per scaricare il modello configurato. Gli altri errori HTTP producono un messaggio con il codice restituito. Gli errori di connessione e timeout producono il messaggio che invita a verificare l’avvio di Ollama. `close()` rilascia il client HTTP. Il ciclo dell’harness usa `calls` e gli indicatori di esecuzione. L’adattatore scarta il testo libero del modello. Il ciclo costruisce la risposta finale dai risultati dei tool o dai propri messaggi; una risposta senza tool determina un nuovo tentativo limitato. [Sorgente dell’adattatore](../src/bank_chat/harness/ai_model.py)
 
 <a id="harness"></a>
 ## 4. Harness e ciclo agentico
@@ -146,7 +145,7 @@ Il modello distingue un beneficiario di cui è stato fornito l’IBAN da un cont
 
 ### 4.3 Come gira `cycle()`
 
-Il ciclo accetta soltanto i nomi presenti nel catalogo del turno e valida gli argomenti con gli schemi JSON. Per esempio, `list_movements` accetta `limit` come intero nell’intervallo pubblicato dal server. Se la proposta è invalida, il modello riceve un messaggio con l’errore e può ritentare. Il turno ha al massimo quattro consultazioni del modello e sei proposte di tool. Il contatore include le proposte scartate.
+Il ciclo accetta soltanto i nomi presenti nel catalogo del turno e valida gli argomenti con gli schemi JSON. Per esempio, `list_movements` accetta `limit` come intero nell’intervallo pubblicato dal server. Se la proposta è invalida, il modello riceve un messaggio con l’errore e può ritentare. La funzione `schema_feedback()` descrive il campo e il vincolo violato, senza includere i valori sensibili della richiesta. Il turno ha al massimo quattro consultazioni del modello e sei proposte di tool. Il contatore include le proposte scartate.
 
 Una chiamata a `clarify_request` produce un messaggio italiano scelto in base al motivo proposto. Se il modello restituisce soltanto testo, il ciclo richiede una proposta di tool. Quando un tool MCP restituisce un risultato, l’harness usa il testo del backend o passa all’interfaccia l’eventuale riepilogo o ricevuta strutturata.
 
