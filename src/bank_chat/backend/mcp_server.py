@@ -17,6 +17,7 @@ from bank_chat.backend.banking import (
     Banking,
     Beneficiary,
     Profile,
+    RateUnavailable,
     Transfer,
     TransferDetails,
     TransferReceipt,
@@ -29,7 +30,7 @@ Reference = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 
 
 class Result(BaseModel):
-    """Esito strutturato di un’operazione, leggibile anche dal client CLI."""
+    """Esito strutturato di un’operazione, con un codice per tassi non disponibili."""
 
     ok: bool
     message: str
@@ -38,6 +39,7 @@ class Result(BaseModel):
     transfer: TransferDetails | None = None
     beneficiaries: list[Beneficiary] | None = None
     receipt: TransferReceipt | None = None
+    error_code: Literal["rate_unavailable"] | None = None
 
 
 def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
@@ -51,7 +53,28 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         FastMCP con gli undici strumenti registrati, ancora da avviare con run().
         Ogni server conserva una sola proposta in attesa, separata dal database.
     """
-    server = FastMCP("Banca Demo", log_level="WARNING")
+
+    # Il decoratore @mcp_server.tool() registra la funzione nel server FastMCP
+    # così l’harness può scoprirla e invocarla tramite MCP
+
+    # 1. Registrazione. Quando viene eseguita build_server(), il decoratore registra get_balance.
+    # FastMCP usa il nome della funzione, la docstring come descrizione e le annotazioni di tipo
+    # per costruire gli schemi dei dati.
+
+    # 2. Scoperta. L’harness chiama list_tools() e riceve il catalogo degli strumenti.
+    # Decide quali presentare al modello. Nel progetto, get_balance è tra quelli consentiti.
+    # list_tools() è una funzione fornita da FastMCP ed è chiamata
+    # dall'harness [catalog = (await self.mcp.list_tools()).tools] nella funzione respond()
+
+    # 3. Esecuzione. Se il cliente chiede «Quanto ho sul conto?»,
+    # il modello può proporre get_balance.
+    # L’harness controlla la proposta e invia call_tool("get_balance", {}).
+    # A quel punto FastMCP esegue la funzione e restituisce il risultato all’harness.
+
+    # Il decoratore rende quindi la funzione disponibile via MCP.
+    # È l’harness a decidere quando chiamarla e quali strumenti far vedere al modello.
+    mcp_server = FastMCP("Demo Home Banking ChatBot", log_level="WARNING")
+
     banking = Banking(path, customer_id)
     pending: Transfer | None = None
 
@@ -67,6 +90,8 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         """
         try:
             result = operation()
+        except RateUnavailable as exc:
+            return Result(ok=False, message=str(exc), error_code="rate_unavailable")
         except BankError as exc:
             return Result(ok=False, message=str(exc))
         except sqlite3.Error:
@@ -75,7 +100,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=True, message=result.text(), receipt=result)
         return Result(ok=True, message=result)
 
-    @server.tool()
+    @mcp_server.tool()
     def get_profile() -> Result:
         """Fornisce nome e conto mascherato del cliente corrente."""
         # Ingresso: nessun parametro; usa il cliente fissato in build_server().
@@ -89,7 +114,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
         return Result(ok=True, message=profile.name, profile=profile)
 
-    @server.tool()
+    @mcp_server.tool()
     def get_balance() -> Result:
         """Restituisce il saldo del cliente della sessione."""
         # Ingresso: nessun parametro; legge il solo conto della sessione.
@@ -97,7 +122,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non modifica il saldo e non permette di scegliere un altro cliente.
         return reply(banking.balance)
 
-    @server.tool()
+    @mcp_server.tool()
     def get_account_iban() -> Result:
         """Legge l’IBAN del proprio conto. Usalo per richieste come «Sai dirmi il mio IBAN?»."""
         # Ingresso: nessun parametro; il conto è determinato dal cliente della sessione.
@@ -105,7 +130,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # È una lettura: nessun IBAN viene generato o inventato dal modello.
         return reply(banking.account_iban)
 
-    @server.tool()
+    @mcp_server.tool()
     def list_beneficiaries() -> Result:
         """Elenca i nomi e gli IBAN nella rubrica del cliente della sessione."""
         # Ingresso: nessun parametro; la rubrica è filtrata per il cliente corrente.
@@ -124,7 +149,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         lines = ["La tua rubrica"] + [f"{contact.name} · {contact.iban}" for contact in contacts]
         return Result(ok=True, message="\n".join(lines), beneficiaries=contacts)
 
-    @server.tool()
+    @mcp_server.tool()
     def list_movements(
         limit: Annotated[int, Field(ge=1, le=20)] = 5, reference: Reference | None = None
     ) -> Result:
@@ -136,7 +161,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non registra movimenti; errori di dominio e database passano attraverso reply().
         return reply(lambda: banking.movements(limit, reference))
 
-    @server.tool()
+    @mcp_server.tool()
     def get_atm_fees(network: Literal["own", "other"] | None = None) -> Result:
         """Cerca commissioni di prelievo. own è ATM della banca, other di altre banche."""
         # Parametri:
@@ -145,7 +170,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Consulta le condizioni; non esegue un prelievo e non addebita commissioni.
         return reply(lambda: banking.atm_fees(network))
 
-    @server.tool()
+    @mcp_server.tool()
     def get_bank_info(topic: Literal["assistenza", "orari"]) -> Result:
         """Consulta i canali di assistenza oppure gli orari degli sportelli."""
         # Parametri:
@@ -154,7 +179,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Legge il catalogo della banca senza modificare dati.
         return reply(lambda: banking.info(topic))
 
-    @server.tool()
+    @mcp_server.tool()
     def get_exchange_rate(base: Currency = "EUR", quote: Currency = "USD") -> Result:
         """Mostra quante unità di quote equivalgono a una unità di base."""
         # Parametri:
@@ -164,7 +189,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non aggiorna le quotazioni e non effettua cambi sul conto.
         return reply(lambda: banking.exchange(base, quote))
 
-    @server.tool()
+    @mcp_server.tool()
     def convert_currency(amount: Amount, base: Currency, quote: Currency) -> Result:
         """Converte amount espresso nella valuta base verso la valuta quote."""
         # Parametri:
@@ -175,7 +200,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Il servizio usa Decimal; i saldi non cambiano.
         return reply(lambda: banking.exchange(base, quote, amount))
 
-    @server.tool()
+    @mcp_server.tool()
     def preview_transfer(
         iban: Annotated[str, Field(max_length=64)],
         beneficiary: Annotated[str, Field(max_length=80)],
@@ -204,7 +229,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             transfer=pending.details(),
         )
 
-    @server.tool()
+    @mcp_server.tool()
     def execute_transfer(reference: Reference, authorization: str) -> Result:
         """Registra la proposta con l’autorizzazione della conferma esplicita."""
         # Parametri:
@@ -223,7 +248,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             proposal, pending = pending, None
         return reply(lambda: banking.execute(reference, proposal))
 
-    return server
+    return mcp_server
 
 
 def main() -> None:
