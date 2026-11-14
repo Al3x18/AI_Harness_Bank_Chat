@@ -15,10 +15,22 @@ from bank_chat.backend.mcp_server import Result
 @pytest.mark.use_case("UC01")
 @pytest.mark.use_case("UC02")
 def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> None:
-    """Intercala le richieste di due clienti contemporaneamente connessi."""
+    """Intercala le richieste di due clienti contemporaneamente connessi.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Confronta saldo, movimenti e schema di ciascuna sessione."""
+        """Confronta saldo, movimenti e schema di ciascuna sessione.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             one = await base.call_tool("get_profile", {})
             two = await plus.call_tool("get_profile", {})
@@ -49,10 +61,22 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
 @pytest.mark.use_case("UC03")
 @pytest.mark.use_case("UC04")
 def test_fees_calculation_and_catalogue(db_path: Path) -> None:
-    """Verifica che i dati del piano e l’aritmetica provengano dal backend."""
+    """Verifica che i dati del piano e l’aritmetica provengano dal backend.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Invoca le consultazioni e alcuni parametri non validi."""
+        """Invoca le consultazioni e alcuni parametri non validi.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         async with session(db_path, "CL002") as client:
             for tool, params, text in [
                 ("get_atm_fees", {}, "0,50 EUR"),
@@ -72,10 +96,22 @@ def test_fees_calculation_and_catalogue(db_path: Path) -> None:
 @pytest.mark.use_case("UC05")
 @pytest.mark.use_case("UC06")
 def test_transfer_requires_correct_key_and_profile(db_path: Path) -> None:
-    """Controlla che anteprima, altra sessione e firma estranea siano innocue."""
+    """Controlla che anteprima, altra sessione e firma estranea siano innocue.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Esegue la scrittura autorizzata e verifica la ricevuta ripetuta."""
+        """Esegue la scrittura autorizzata e verifica la ricevuta ripetuta.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             arguments = {"iban": DEMO_IBAN, "beneficiary": "Mario Rossi", "amount": "50"}
             poor = await plus.call_tool("preview_transfer", arguments)

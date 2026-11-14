@@ -13,7 +13,16 @@ WEB = ROOT / "frontend" / "web"
 
 
 def install_if_changed(command: list[str], manifest: Path, stamp: Path) -> None:
-    """Riutilizza le dipendenze finché il file che le descrive resta uguale."""
+    """Riutilizza le dipendenze finché il file che le descrive resta uguale.
+
+    Parametri:
+        command: comando di installazione come lista di argomenti, senza shell intermedia.
+        manifest: file che descrive le dipendenze richieste.
+        stamp: copia dell’ultimo manifest installato con successo, usata come confronto.
+    Effetti:
+        Esegue il comando solo se il contenuto è cambiato e aggiorna stamp dopo il successo.
+        Restituisce None; errori di filesystem o installazione si propagano al chiamante.
+    """
     current = manifest.read_bytes()
     if stamp.is_file() and stamp.read_bytes() == current:
         return
@@ -22,7 +31,13 @@ def install_if_changed(command: list[str], manifest: Path, stamp: Path) -> None:
 
 
 def build_web() -> None:
-    """Installa le dipendenze JavaScript e compila l’interfaccia React."""
+    """Installa le dipendenze JavaScript e compila l’interfaccia React.
+
+    Non riceve parametri: usa la cartella WEB del progetto.
+    Installa le dipendenze se cambia package-lock.json e ricompila React con npm.
+    Restituisce None; RuntimeError segnala npm assente, mentre gli errori dei comandi
+    interrompono l’avvio. Non avvia un secondo server di sviluppo frontend.
+    """
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if npm is None:
         raise RuntimeError("Installa Node.js con npm. È consigliata la versione 24 LTS.")
@@ -35,7 +50,13 @@ def build_web() -> None:
 
 
 def prepare_model() -> None:
-    """Verifica il servizio Ollama e scarica il modello configurato se manca."""
+    """Verifica il servizio Ollama e scarica il modello configurato se manca.
+
+    Non riceve parametri: legge host e nome del modello da config.toml nella radice.
+    Verifica il servizio Ollama e scarica il modello se non è disponibile.
+    Restituisce None; segnala un errore se Ollama manca o il servizio non risponde.
+    Non avvia autonomamente il servizio e non modifica la configurazione.
+    """
     import tomllib
 
     ollama = shutil.which("ollama")
@@ -52,7 +73,14 @@ def prepare_model() -> None:
 
 
 def main() -> None:
-    """Prepara le risorse condivise e avvia l’interfaccia scelta."""
+    """Prepara le risorse condivise e avvia l’interfaccia scelta.
+
+    Non riceve parametri Python: legge --cli oppure --web-ui dalla riga di comando.
+    La modalità predefinita è web. Prepara modello, venv, dipendenze e database
+    se assente, poi avvia l’interfaccia scelta usando il Python del venv.
+    Attende la chiusura dell’applicazione e restituisce None; gli errori vengono
+    gestiti nel blocco finale dello script. Il database esistente viene conservato.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--cli", dest="web", action="store_false", help="avvia la CLI")

@@ -19,7 +19,14 @@ KEY = "chiave-demo-usata-solo-nei-test"
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
-    """Crea un database isolato e ripetibile per ciascun test."""
+    """Crea un database isolato e ripetibile per ciascun test.
+
+    Parametri:
+        tmp_path: cartella temporanea distinta per test, fornita da pytest.
+    Restituisce:
+        Path del database appena popolato. La fixture evita che le prove modifichino
+        il database di lavoro; pytest gestisce la cartella temporanea.
+    """
     path = tmp_path / "demo.sqlite3"
     seed_database(path)
     return path
@@ -27,7 +34,15 @@ def db_path(tmp_path: Path) -> Path:
 
 @asynccontextmanager
 async def session(path: Path, customer: str = "CL001") -> AsyncIterator[ClientSession]:
-    """Avvia un server effettivo via stdio per il profilo indicato."""
+    """Avvia un server effettivo via stdio per il profilo indicato.
+
+    Parametri:
+        path: database temporaneo da usare nel processo MCP di prova.
+        customer: cliente demo da associare al processo, CL001 se omesso.
+    Fornisce:
+        Nel blocco async with, un ClientSession inizializzato sul protocollo reale.
+        All’uscita chiude trasporto e processo. Usa una chiave di conferma solo per i test.
+    """
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "bank_chat.backend.mcp_server", "--db", str(path), "--customer", customer],

@@ -81,7 +81,19 @@ class WebSession:
     decision: Turn | None = None
 
     async def serve(self, customer: str, db: Path, logs: Path, settings: ModelSettings) -> None:
-        """Apre e chiude il trasporto nello stesso task, come richiesto da AnyIO."""
+        """Apre e chiude il trasporto nello stesso task, come richiesto da AnyIO.
+
+        Parametri:
+            customer: cliente demo cui dedicare il processo MCP.
+            db: percorso del database esistente.
+            logs: cartella dei log della sessione.
+            settings: configurazione del modello letta all’avvio dell’API.
+        Effetti:
+            Pubblica harness e ChatInfo nella Future ready, poi attende l’evento stop.
+            Al termine chiude le risorse e segnala closed. Restituisce None.
+            Un errore iniziale viene comunicato attraverso ready come HTTP 503;
+            gli altri errori vengono registrati. Il trasporto vive nello stesso task.
+        """
         try:
             async with open_session(customer, db, logs, settings) as (harness, _):
                 info = ChatInfo(
@@ -108,11 +120,28 @@ def create_app(
     logs: Path = Path("logs"),
     frontend: Path | None = None,
 ) -> FastAPI:
-    """Configura l’API con il database, la configurazione e i log della demo."""
+    """Configura l’API con il database, la configurazione e i log della demo.
+
+    Parametri:
+        db: database da condividere tra le sessioni, ciascuna limitata al proprio cliente.
+        config: TOML da leggere all’avvio per configurare Ollama.
+        logs: cartella dei log testuali delle sessioni.
+        frontend: cartella del build React; None abilita solo l’API e un avviso alla radice.
+    Restituisce:
+        Applicazione FastAPI con endpoint, controlli sulle richieste e ciclo di vita.
+        Non avvia il server HTTP: se ne occupa main() tramite Uvicorn.
+    """
     sessions: dict[str, WebSession] = {}
 
     async def close_session(token: str) -> None:
-        """Rimuove la sessione prima di aspettare la chiusura delle risorse."""
+        """Rimuove la sessione prima di aspettare la chiusura delle risorse.
+
+        Parametri:
+            token: chiave opaca del cookie, usata per trovare la sessione in memoria.
+        Effetti:
+            Rimuove la sessione, attende il suo lock e segnala al task MCP di terminare.
+            Attende la chiusura effettiva e restituisce None; token assenti non hanno effetto.
+        """
         session = sessions.pop(token, None)
         if session is not None:
             async with session.lock:
@@ -120,7 +149,12 @@ def create_app(
                 await session.closed.wait()
 
     async def clean_idle() -> None:
-        """Rilascia i processi MCP delle sessioni abbandonate."""
+        """Rilascia i processi MCP delle sessioni abbandonate.
+
+        Non riceve parametri: usa il registro sessions della stessa applicazione.
+        Ogni minuto chiude le sessioni inattive oltre IDLE_SECONDS, purché non occupate.
+        Non produce risultati; resta attiva fino alla cancellazione durante lo spegnimento.
+        """
         while True:
             await asyncio.sleep(60)
             now = monotonic()
@@ -130,7 +164,16 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        """Legge il TOML all’avvio e chiude le chat allo spegnimento."""
+        """Legge il TOML all’avvio e chiude le chat allo spegnimento.
+
+        Parametri:
+            app: applicazione FastAPI che avvia e arresta questo contesto asincrono.
+        Fornisce:
+            Il controllo al server mediante yield, senza un valore applicativo.
+        Effetti:
+            Carica il TOML, avvia il task di pulizia e conserva il gruppo dei task.
+            All’uscita interrompe la pulizia e chiude tutte le sessioni MCP aperte.
+        """
         app.state.settings = load_settings(config)
         async with asyncio.TaskGroup() as tasks:
             app.state.tasks = tasks
@@ -148,7 +191,16 @@ def create_app(
     async def api_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Applica le regole delle risposte API servite allo stesso indirizzo della chat."""
+        """Applica le regole delle risposte API servite allo stesso indirizzo della chat.
+
+        Parametri:
+            request: richiesta HTTP, da cui ricavare percorso e origine dichiarata dal browser.
+            call_next: funzione di FastAPI per proseguire verso il gestore della richiesta.
+        Restituisce:
+            La risposta del gestore, con Cache-Control: no-store per le API;
+            HTTP 403 se una richiesta API dichiara un’origine cross-site.
+            Le richieste ai file statici proseguono senza queste modifiche.
+        """
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
         if request.headers.get("sec-fetch-site") == "cross-site":
@@ -158,7 +210,17 @@ def create_app(
         return response
 
     async def current_session(request: Request) -> AsyncIterator[WebSession]:
-        """Usa il cookie opaco e garantisce un turno o una decisione alla volta."""
+        """Usa il cookie opaco e garantisce un turno o una decisione alla volta.
+
+        Parametri:
+            request: richiesta HTTP contenente il cookie identificativo della sessione.
+        Fornisce:
+            WebSession valida alla dipendenza FastAPI, mantenendo il lock fino al termine
+            della richiesta. Aggiorna l’orario dell’ultima attività anche in uscita.
+        Errori:
+            HTTP 401 se la sessione manca, è scaduta, chiusa o non più valida.
+            Il lock impedisce di sovrapporre domande e decisioni della stessa chat.
+        """
         token = request.cookies.get(COOKIE, "")
         session = sessions.get(token)
         if session is None:
@@ -181,7 +243,16 @@ def create_app(
     async def same_chat(
         request: Request, session: Annotated[WebSession, Depends(current_session)]
     ) -> WebSession:
-        """Evita che una scheda rimasta sul vecchio conto agisca sul nuovo profilo."""
+        """Evita che una scheda rimasta sul vecchio conto agisca sul nuovo profilo.
+
+        Parametri:
+            request: richiesta con X-Chat-Context della pagina che sta operando.
+            session: sessione già verificata e bloccata dalla dipendenza current_session.
+        Restituisce:
+            La stessa WebSession, se il contesto della pagina coincide con quello attuale.
+        Errori:
+            HTTP 409 se il profilo è cambiato: una vecchia scheda non deve agire sul nuovo conto.
+        """
         _, chat = await session.ready
         if request.headers.get("x-chat-context") != chat.context:
             raise HTTPException(409, "Il profilo è cambiato. Ricarica la pagina per riprendere.")
@@ -189,12 +260,29 @@ def create_app(
 
     @app.get("/api/profiles")
     async def profiles() -> dict[str, str]:
-        """Espone le scelte sintetiche della schermata iniziale."""
+        """Espone le scelte sintetiche della schermata iniziale.
+
+        Non riceve parametri né richiede una sessione già aperta.
+        Restituisce il dizionario degli identificativi demo e dei nomi dei piani,
+        serializzato in JSON per la selezione iniziale. Non legge saldi o altri dati privati.
+        """
         return DEMO_PROFILES
 
     @app.post("/api/session", status_code=201)
     async def start(body: OpenChat, request: Request, response: Response) -> ChatInfo:
-        """Avvia un processo MCP per il profilo selezionato e legge il saluto."""
+        """Avvia un processo MCP per il profilo selezionato e legge il saluto.
+
+        Parametri:
+            body: OpenChat con il profilo demo selezionato.
+            request: richiesta HTTP con l’eventuale cookie della sessione da sostituire.
+            response: risposta su cui impostare il nuovo cookie HTTP-only.
+        Restituisce:
+            ChatInfo con nome, conto, apertura e contesto della pagina; stato HTTP 201.
+        Effetti:
+            Chiude la vecchia chat e avvia il processo MCP dedicato al nuovo profilo.
+            HTTP 400 segnala un profilo sconosciuto; HTTP 503 indisponibilità o troppe sessioni.
+            In caso di errore durante l’avvio rilascia la sessione appena creata.
+        """
         if body.profile not in DEMO_PROFILES:
             raise HTTPException(400, "Profilo demo non disponibile.")
         await close_session(request.cookies.get(COOKIE, ""))
@@ -218,7 +306,15 @@ def create_app(
     async def info(
         session: Annotated[WebSession, Depends(current_session)],
     ) -> ChatState:
-        """Ripristina conto, proposta e ultimo esito dopo un ricaricamento."""
+        """Ripristina conto, proposta e ultimo esito dopo un ricaricamento.
+
+        Parametri:
+            session: sessione del cookie verificata da current_session.
+        Restituisce:
+            ChatState con dati di apertura, proposta in attesa e ultima decisione.
+            Permette di riprendere la schermata dopo un ricaricamento; non rigenera
+            la cronologia visuale, che appartiene al browser.
+        """
         _, chat = await session.ready
         return ChatState(chat=chat, pending=session.pending, decision=session.decision)
 
@@ -226,7 +322,16 @@ def create_app(
     async def end(
         request: Request, response: Response, session: Annotated[WebSession, Depends(same_chat)]
     ) -> None:
-        """Termina la sessione e rimuove il cookie dal browser."""
+        """Termina la sessione e rimuove il cookie dal browser.
+
+        Parametri:
+            request: richiesta con cookie della sessione da rimuovere.
+            response: risposta dalla quale cancellare il cookie.
+            session: sessione già verificata da same_chat, con lock acquisito.
+        Effetti:
+            Rimuove la sessione e attende la chiusura MCP senza acquisire di nuovo il lock.
+            Restituisce None, tradotto da FastAPI in una risposta HTTP 204 senza corpo.
+        """
         # La dipendenza tiene già il lock della sessione durante la chiusura.
         sessions.pop(request.cookies.get(COOKIE, ""), None)
         session.stop.set()
@@ -235,7 +340,17 @@ def create_app(
 
     @app.post("/api/messages")
     async def send(body: Message, session: Annotated[WebSession, Depends(same_chat)]) -> Turn:
-        """Invia una domanda allo stesso harness usato dalla CLI."""
+        """Invia una domanda allo stesso harness usato dalla CLI.
+
+        Parametri:
+            body: Message con testo già validato e limitato a 1.500 caratteri.
+            session: sessione del conto verificata da same_chat.
+        Restituisce:
+            Turn dell’harness, serializzato in JSON per la chat.
+        Effetti:
+            Sostituisce il riepilogo conservato nell’API se emerge una nuova proposta.
+            Riusa l’harness della sessione; non interpreta autonomamente la domanda.
+        """
         harness, _ = await session.ready
         session.pending = None
         result = await harness.run(body.text)
@@ -245,7 +360,17 @@ def create_app(
 
     @app.post("/api/transfer/decision")
     async def decide(body: Decision, session: Annotated[WebSession, Depends(same_chat)]) -> Turn:
-        """Conferma o annulla il riepilogo conservato nella sessione."""
+        """Conferma o annulla il riepilogo conservato nella sessione.
+
+        Parametri:
+            body: Decision con riferimento della proposta e conferma booleana esplicita.
+            session: sessione del conto verificata da same_chat.
+        Restituisce:
+            Turn con annullamento, rifiuto, ricevuta o esito incerto.
+        Effetti:
+            Delega la decisione all’harness e aggiorna proposta e ultimo esito dell’API
+            solo quando il riferimento coincide con quello in attesa.
+        """
         harness, _ = await session.ready
         result = await harness.decide(body.reference, confirmed=body.confirmed)
         if session.pending and session.pending.pending_reference == body.reference:
@@ -257,7 +382,16 @@ def create_app(
     async def receipt(
         reference: Reference, session: Annotated[WebSession, Depends(same_chat)]
     ) -> Turn:
-        """Cerca una ricevuta usando solo il conto collegato alla sessione."""
+        """Cerca una ricevuta usando solo il conto collegato alla sessione.
+
+        Parametri:
+            reference: identificativo di 32 caratteri esadecimali da cercare nei movimenti.
+            session: sessione del conto verificata da same_chat.
+        Restituisce:
+            Turn con ricevuta o esito ancora incerto, senza inviare una nuova scrittura.
+        Effetti:
+            Aggiorna l’ultima decisione conservata se il recupero conferma quel bonifico.
+        """
         harness, _ = await session.ready
         result = await harness.recover_receipt(reference)
         if (
@@ -274,7 +408,12 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         async def frontend_missing() -> Response:
-            """Indica come compilare la UI quando si avvia l’API da sola."""
+            """Indica come compilare la UI quando si avvia l’API da sola.
+
+            Non riceve parametri: è il gestore della pagina iniziale senza build React.
+            Restituisce una Response HTTP 503 in testo semplice con il comando di compilazione.
+            Non compila o installa nulla e non modifica file.
+            """
             return Response(
                 "Interfaccia web da compilare. Esegui npm --prefix frontend/web run build "
                 "e riavvia bank-chat-web.",
@@ -286,7 +425,13 @@ def create_app(
 
 
 def main() -> None:
-    """Avvia la demo web localmente, con accesso LAN esplicito per le prove da telefono."""
+    """Avvia la demo web localmente, con accesso LAN esplicito per le prove da telefono.
+
+    Non riceve parametri Python: legge --host, --port, --db, --config e --logs.
+    Verifica che il database esista e avvia Uvicorn con API e build React locale.
+    Resta in esecuzione fino all’arresto del server; al termine restituisce None.
+    Se il DB manca termina con codice 1 e indica il comando per generarlo.
+    """
     import uvicorn
 
     parser = argparse.ArgumentParser(description=__doc__)

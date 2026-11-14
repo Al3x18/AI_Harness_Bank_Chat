@@ -14,10 +14,28 @@ from bank_chat.harness.session import OllamaModel
 
 @pytest.fixture
 def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Simula la risposta di Ollama mantenendo API, client MCP e SQLite reali."""
+    """Simula la risposta di Ollama mantenendo API, client MCP e SQLite reali.
+
+    Parametri:
+        db_path: database temporaneo popolato dalla fixture.
+        tmp_path: cartella temporanea per i log della sessione web.
+        monkeypatch: strumento pytest che sostituisce complete() e ripristina il metodo a fine test.
+    Fornisce:
+        TestClient per chiamare l’API senza avviare un server HTTP esterno.
+        Il contesto avvia e chiude le risorse dell’app; solo il modello è simulato.
+    """
 
     async def complete(self: OllamaModel, messages: list[dict], tools: list[dict]) -> ModelReply:
-        """Propone il saldo o un bonifico sintetico a partire dalla domanda."""
+        """Propone il saldo o un bonifico sintetico a partire dalla domanda.
+
+        Parametri:
+            self: adattatore Ollama sostituito nel test; non viene chiamato il servizio locale.
+            messages: messaggi dell’harness, di cui legge la domanda corrente.
+            tools: catalogo consentito, controllato prima di restituire la proposta.
+        Restituisce:
+            ModelReply per saldo o bonifico con dati prefissati. Il riconoscimento per parola
+            appartiene solo a questa simulazione e non al codice applicativo.
+        """
         assert messages[-1]["role"] == "user"
         if "bonifico" in messages[-1]["content"]:
             name = "preview_transfer"
@@ -33,7 +51,15 @@ def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def start_chat(client: TestClient, profile: str) -> dict[str, str]:
-    """Seleziona un profilo e restituisce l’intestazione di quella scheda."""
+    """Seleziona un profilo e restituisce l’intestazione di quella scheda.
+
+    Parametri:
+        client: client HTTP di test che conserva il cookie della sessione.
+        profile: identificativo sintetico da selezionare, per esempio CL001.
+    Restituisce:
+        Dizionario con X-Chat-Context da inviare nelle richieste della pagina simulata.
+        Verifica prima lo stato 201 e il cookie HTTP-only, aprendo una sessione reale MCP.
+    """
     response = client.post("/api/session", json={"profile": profile})
     assert response.status_code == 201
     assert "HttpOnly" in response.headers["set-cookie"]
@@ -43,7 +69,14 @@ def start_chat(client: TestClient, profile: str) -> dict[str, str]:
 @pytest.mark.use_case("UC01")
 @pytest.mark.use_case("UC02")
 def test_select_profile_clears_previous_context(web_client: TestClient) -> None:
-    """Verifica nome, timestamp, conto e blocco delle richieste della scheda precedente."""
+    """Verifica nome, timestamp, conto e blocco delle richieste della scheda precedente.
+
+    Parametri:
+        web_client: client HTTP di test con API, MCP e DB reali e modello simulato.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     assert web_client.get("/api/session").status_code == 401
     old = start_chat(web_client, "CL001")
     base = web_client.get("/api/session").json()["chat"]
@@ -62,7 +95,15 @@ def test_select_profile_clears_previous_context(web_client: TestClient) -> None:
 @pytest.mark.use_case("UC05")
 @pytest.mark.use_case("UC06")
 def test_web_transfer_cancel_and_confirm_twice(web_client: TestClient, db_path: Path) -> None:
-    """Controlla la ripresa del riepilogo e una sola scrittura dopo la conferma."""
+    """Controlla la ripresa del riepilogo e una sola scrittura dopo la conferma.
+
+    Parametri:
+        web_client: client HTTP di test con API, MCP e DB reali e modello simulato.
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     headers = start_chat(web_client, "CL001")
     question = {"text": f"Vorrei fare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"}
     preview = web_client.post("/api/messages", json=question, headers=headers).json()
@@ -114,7 +155,14 @@ def test_web_transfer_cancel_and_confirm_twice(web_client: TestClient, db_path: 
 
 
 def test_rejects_cross_site_requests(web_client: TestClient) -> None:
-    """Le richieste browser provenienti da un altro sito non aprono sessioni."""
+    """Le richieste browser provenienti da un altro sito non aprono sessioni.
+
+    Parametri:
+        web_client: client HTTP di test con API, MCP e DB reali e modello simulato.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     response = web_client.post(
         "/api/session", json={"profile": "CL001"}, headers={"Sec-Fetch-Site": "cross-site"}
     )

@@ -10,7 +10,19 @@ DEFAULT_DB = Path("data/runtime/bank.sqlite3")
 
 @contextmanager
 def connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-    """Apre il database esistente e chiude la connessione anche dopo un errore."""
+    """Apre il database esistente e chiude la connessione anche dopo un errore.
+
+    Parametri:
+        path: database esistente; non viene creato implicitamente se manca.
+        write: False apre in sola lettura; True avvia una transazione BEGIN IMMEDIATE.
+    Fornisce:
+        Nel blocco with, una connessione con righe accessibili per nome di colonna.
+    Effetti:
+        Abilita le chiavi esterne; al termine conferma la transazione oppure esegue
+        rollback in caso di errore, poi chiude sempre la connessione.
+        La scrittura riservata prima della lettura evita controlli su saldi concorrenti.
+        Gli errori SQLite si propagano al chiamante.
+    """
     mode = "rw" if write else "ro"
     uri = f"{path.resolve().as_uri()}?mode={mode}"
     with closing(sqlite3.connect(uri, uri=True, timeout=3)) as connection:
@@ -24,7 +36,15 @@ def connect(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
 
 
 def own_account(connection: sqlite3.Connection, customer_id: str) -> sqlite3.Row | None:
-    """Cerca il solo conto associato al cliente della sessione."""
+    """Cerca il solo conto associato al cliente della sessione.
+
+    Parametri:
+        connection: connessione SQLite già aperta dal chiamante.
+        customer_id: proprietario della sessione, usato come filtro della query.
+    Restituisce:
+        Riga del conto con nomi di cliente e piano tariffario, oppure None se assente.
+        Non apre altre connessioni e non modifica dati.
+    """
     return connection.execute(
         """SELECT accounts.*, fee_plans.name AS plan_name, customers.name AS customer_name
            FROM accounts JOIN fee_plans ON fee_plans.id = accounts.plan_id
@@ -35,7 +55,15 @@ def own_account(connection: sqlite3.Connection, customer_id: str) -> sqlite3.Row
 
 
 def beneficiaries(connection: sqlite3.Connection, customer_id: str) -> list[sqlite3.Row]:
-    """Legge soltanto i beneficiari salvati dal cliente della sessione."""
+    """Legge soltanto i beneficiari salvati dal cliente della sessione.
+
+    Parametri:
+        connection: connessione aperta per la lettura.
+        customer_id: cliente cui appartengono i contatti da mostrare.
+    Restituisce:
+        Lista di righe con nome e IBAN, ordinata per nome e poi IBAN; può essere vuota.
+        La query non restituisce contatti appartenenti ad altri clienti.
+    """
     return connection.execute(
         """SELECT name, iban FROM beneficiaries WHERE customer_id = ?
            ORDER BY name COLLATE NOCASE, iban""",
@@ -46,7 +74,18 @@ def beneficiaries(connection: sqlite3.Connection, customer_id: str) -> list[sqli
 def active_fees(
     connection: sqlite3.Connection, plan_id: str, operation: str, today: str
 ) -> list[sqlite3.Row]:
-    """Carica le tariffe valide, dalla più recente per ciascuna rete."""
+    """Carica le tariffe valide, dalla più recente per ciascuna rete.
+
+    Parametri:
+        connection: connessione già aperta.
+        plan_id: piano tariffario del conto.
+        operation: operazione da filtrare, atm oppure transfer.
+        today: data di riferimento nel formato ISO AAAA-MM-GG.
+    Restituisce:
+        Tutte le tariffe valide in quella data, ordinate per rete e data decrescente.
+        Il servizio bancario sceglie la prima tariffa di ciascuna rete; lista vuota
+        se non esistono condizioni applicabili. Non modifica il database.
+    """
     return connection.execute(
         """SELECT network, amount_cents, valid_from, valid_until FROM fees
            WHERE plan_id = ? AND operation = ? AND valid_from <= ?
@@ -59,7 +98,16 @@ def active_fees(
 def recent_movements(
     connection: sqlite3.Connection, account_id: str, limit: int
 ) -> list[sqlite3.Row]:
-    """Restituisce i movimenti del conto in ordine cronologico inverso."""
+    """Restituisce i movimenti del conto in ordine cronologico inverso.
+
+    Parametri:
+        connection: connessione già aperta.
+        account_id: conto autorizzato risolto dal servizio bancario.
+        limit: numero massimo di righe da restituire, già validato dal tool MCP.
+    Restituisce:
+        Lista con data, descrizione e importo in centesimi, dalla data più recente;
+        l’id ordina i movimenti a parità di data. Può restituire meno righe del limite.
+    """
     return connection.execute(
         """SELECT booked_at, description, amount_cents FROM movements
            WHERE account_id = ? ORDER BY booked_at DESC, id DESC LIMIT ?""",
@@ -68,14 +116,33 @@ def recent_movements(
 
 
 def bank_info(connection: sqlite3.Connection, topic: str) -> sqlite3.Row | None:
-    """Legge una voce del catalogo della banca."""
+    """Legge una voce del catalogo della banca.
+
+    Parametri:
+        connection: connessione già aperta.
+        topic: chiave dell’informazione comune, per esempio assistenza.
+    Restituisce:
+        Riga con risposta, fonte e aggiornamento, oppure None per un argomento assente.
+        È una lettura del catalogo, indipendente dal cliente.
+    """
     return connection.execute("SELECT * FROM bank_info WHERE topic = ?", (topic,)).fetchone()
 
 
 def latest_rate(
     connection: sqlite3.Connection, base: str, quote: str, today: str
 ) -> sqlite3.Row | None:
-    """Carica il riferimento più recente per una coppia, anche nel verso opposto."""
+    """Carica il riferimento più recente per una coppia, anche nel verso opposto.
+
+    Parametri:
+        connection: connessione già aperta.
+        base: codice valuta di partenza, normalizzato dal chiamante.
+        quote: codice valuta di destinazione, normalizzato dal chiamante.
+        today: data limite ISO AAAA-MM-GG per escludere quotazioni future.
+    Restituisce:
+        Riga del tasso più recente per la coppia diretta o inversa, oppure None.
+        A parità di data preferisce il verso richiesto. Il tasso resta nel verso
+        memorizzato: l’eventuale inversione compete al servizio bancario.
+    """
     return connection.execute(
         """SELECT * FROM exchange_rates
            WHERE ((base = ? AND quote = ?) OR (base = ? AND quote = ?))
@@ -86,7 +153,17 @@ def latest_rate(
 
 
 def receipt(connection: sqlite3.Connection, account_id: str, reference: str) -> sqlite3.Row | None:
-    """Legge la ricevuta e il saldo disponibile del conto che ha disposto il bonifico."""
+    """Legge la ricevuta e il saldo disponibile del conto che ha disposto il bonifico.
+
+    Parametri:
+        connection: connessione aperta, anche nella transazione appena contabilizzata.
+        account_id: conto autorizzato dal servizio bancario.
+        reference: identificativo univoco del bonifico da recuperare.
+    Restituisce:
+        Riga con bonifico e saldo attuale del conto, solo se esiste il relativo movimento;
+        None se la ricevuta non è disponibile per quel conto.
+        Il saldo è quello della lettura, non un saldo storico conservato nel bonifico.
+    """
     return connection.execute(
         """SELECT transfers.*, accounts.balance_cents FROM transfers
            JOIN accounts ON accounts.id = transfers.account_id
@@ -108,7 +185,23 @@ def book_transfer(
     fee_cents: int,
     booked_at: str,
 ) -> bool:
-    """Registra addebito, bonifico e movimento nella transazione del chiamante."""
+    """Registra addebito, bonifico e movimento nella transazione del chiamante.
+
+    Parametri:
+        connection: connessione nella transazione di scrittura gestita dal chiamante.
+        account_id: conto da addebitare, già verificato come appartenente al cliente.
+        reference: riferimento univoco che impedisce una doppia registrazione.
+        beneficiary: nome confermato del destinatario.
+        iban: IBAN confermato e già validato.
+        amount_cents: importo positivo del bonifico in centesimi.
+        fee_cents: commissione in centesimi da aggiungere all’importo.
+        booked_at: data e ora ISO da conservare nel bonifico e nel movimento.
+    Restituisce:
+        True dopo le tre scritture; False se non è possibile addebitare il totale.
+    Effetti:
+        Aggiorna il saldo e inserisce bonifico e movimento. Non esegue commit:
+        il chiamante deve gestire atomicità e rollback per gli errori SQLite.
+    """
     total = amount_cents + fee_cents
     changed = connection.execute(
         "UPDATE accounts SET balance_cents = balance_cents - ? WHERE id = ? AND balance_cents >= ?",

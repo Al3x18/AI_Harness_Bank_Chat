@@ -27,7 +27,15 @@ DEMO_MOVEMENTS = {
 
 
 def prepare_beneficiaries(connection: sqlite3.Connection) -> None:
-    """Crea la rubrica e associa a ciascun cliente demo IBAN sintetici distinti."""
+    """Crea la rubrica e associa a ciascun cliente demo IBAN sintetici distinti.
+
+    Parametri:
+        connection: connessione di scrittura al database che contiene i clienti demo.
+    Effetti:
+        Crea la tabella rubrica se assente e aggiunge i contatti sintetici dei clienti
+        previsti. Non duplica gli IBAN già presenti e non esegue commit autonomi.
+        Restituisce None; gli errori SQLite si propagano al chiamante.
+    """
     connection.execute(Path(__file__).with_name("beneficiaries.sql").read_text(encoding="utf-8"))
     for customer, names in DEMO_CONTACTS.items():
         for index, name in enumerate(names, start=1):
@@ -43,7 +51,15 @@ def prepare_beneficiaries(connection: sqlite3.Connection) -> None:
 
 
 def upgrade_database(path: Path) -> None:
-    """Aggiorna una demo esistente in una transazione, conservando saldi e movimenti."""
+    """Aggiorna una demo esistente in una transazione, conservando saldi e movimenti.
+
+    Parametri:
+        path: percorso di una demo già esistente, da aggiornare senza reinizializzarla.
+    Effetti:
+        Aggiunge IBAN e rubrica mancanti e aggiorna le vecchie causali dimostrative.
+        Conserva saldi e operazioni registrate; la transazione annulla le modifiche
+        in caso di errore. Restituisce None; può essere richiamata più volte.
+    """
     with connect(path, write=True) as connection:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(accounts)")}
         if "iban" not in columns:
@@ -72,7 +88,17 @@ def upgrade_database(path: Path) -> None:
 
 
 def seed_database(path: Path, today: date | None = None) -> None:
-    """Popola un file temporaneo e pubblica il dataset senza sovrascritture."""
+    """Popola un file temporaneo e pubblica il dataset senza sovrascritture.
+
+    Parametri:
+        path: destinazione del nuovo database; le cartelle mancanti vengono create.
+        today: data base per movimenti e tariffe; None usa la data locale corrente.
+    Effetti:
+        Genera nomi ripetibili con Faker e popola un file temporaneo. Pubblica il file
+        completo senza sovrascrivere una destinazione creata anche nel frattempo.
+        Restituisce None. FileExistsError segnala un database già presente;
+        gli altri errori di filesystem o SQLite si propagano al chiamante.
+    """
     today = today or date.today()
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -91,7 +117,17 @@ def seed_database(path: Path, today: date | None = None) -> None:
 
 
 def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
-    """Inserisce due conti, le condizioni della banca e riferimenti di cambio datati."""
+    """Inserisce due conti, le condizioni della banca e riferimenti di cambio datati.
+
+    Parametri:
+        connection: connessione al database con schema già creato, nella transazione del seed.
+        faker: generatore inizializzato con un seme, usato per i nomi sintetici.
+        today: data di riferimento per cambi, tariffe e movimenti iniziali.
+    Effetti:
+        Inserisce clienti, conti, rubriche, tariffe, informazioni, cambi e movimenti.
+        I due saldi diversi permettono prove con fondi sufficienti e insufficienti.
+        Restituisce None e lascia commit o rollback al chiamante.
+    """
     start = (today - timedelta(days=30)).isoformat()
     connection.executemany(
         "INSERT INTO customers VALUES (?, ?)",
@@ -157,7 +193,13 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
 
 
 def main() -> None:
-    """Esegue il popolamento da riga di comando."""
+    """Esegue il popolamento da riga di comando.
+
+    Non riceve parametri Python: legge --db e --upgrade dalla riga di comando.
+    Crea il dataset oppure aggiorna quello esistente e stampa il percorso finale.
+    Restituisce None in caso di successo; termina con codice 1 per gli errori
+    previsti di filesystem o database, senza sovrascrivere il dataset esistente.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument(

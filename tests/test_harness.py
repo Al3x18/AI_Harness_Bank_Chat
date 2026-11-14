@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 from anyio import BrokenResourceError
 from conftest import DEMO_IBAN, KEY, session
+from ollama import AsyncClient, ChatResponse
 
 from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
 from bank_chat.backend.database.sqlite import connect
-from bank_chat.harness.ai_model import ModelReply, load_settings
+from bank_chat.harness.ai_model import ModelReply, OllamaModel, load_settings
 from bank_chat.harness.harness import Harness, logged
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
@@ -18,7 +19,14 @@ PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}
 
 
 def proposal(name: str, arguments: dict) -> ModelReply:
-    """Crea una risposta contenente la proposta di uno strumento."""
+    """Crea una risposta contenente la proposta di uno strumento.
+
+    Parametri:
+        name: nome del tool che il modello simulato deve proporre.
+        arguments: parametri proposti, anche errati quando il test verifica un rifiuto.
+    Restituisce:
+        ModelReply con una sola chiamata; non esegue alcun tool.
+    """
     return ModelReply(calls=[{"function": {"name": name, "arguments": arguments}}])
 
 
@@ -26,13 +34,28 @@ class Scripted:
     """Consegna le risposte predisposte e conserva le richieste di prova."""
 
     def __init__(self, *replies: ModelReply) -> None:
-        """Imposta il copione delle risposte."""
+        """Imposta il copione delle risposte.
+
+        Parametri:
+            replies: sequenza di ModelReply da restituire nell’ordine durante il test.
+        Effetti:
+            Prepara il copione e le liste delle richieste osservate. Non restituisce valori
+            e non comunica con Ollama.
+        """
         self.replies = iter(replies)
         self.messages: list[list[dict]] = []
         self.tools: list[list[dict]] = []
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
-        """Restituisce la risposta successiva del copione."""
+        """Restituisce la risposta successiva del copione.
+
+        Parametri:
+            messages: messaggi preparati dall’harness, conservati per le asserzioni.
+            tools: catalogo mostrato al modello, conservato per verificarne il contenuto.
+        Restituisce:
+            La successiva ModelReply del copione; la sequenza deve coprire tutte le chiamate.
+            Registra le richieste in memoria senza usare il modello locale.
+        """
         self.messages.append(messages.copy())
         self.tools.append(tools)
         return next(self.replies)
@@ -40,9 +63,22 @@ class Scripted:
 
 @pytest.mark.use_case("UC05")
 def test_proposal_uses_only_customer_supplied_fields(db_path: Path) -> None:
-    """Rifiuta dati inventati, IBAN diversi e importi multipli prima del riepilogo."""
+    """Rifiuta dati inventati, IBAN diversi e importi multipli prima del riepilogo.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
+        """Esegue in modo asincrono lo scenario della funzione di test esterna.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         cases = [
             (REQUEST, PROPOSAL | {"amount": "55"}),
             (REQUEST, PROPOSAL | {"beneficiary": "Laura Verdi"}),
@@ -63,9 +99,22 @@ def test_proposal_uses_only_customer_supplied_fields(db_path: Path) -> None:
 @pytest.mark.use_case("UC06")
 @pytest.mark.use_case("UC07")
 def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
-    """Verifica i rifiuti proposti dal modello e la decisione esplicita sul riepilogo."""
+    """Verifica i rifiuti proposti dal modello e la decisione esplicita sul riepilogo.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
+        """Esegue in modo asincrono lo scenario della funzione di test esterna.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         model = Scripted(
             proposal("clarify_request", {"reason": "out_of_scope"}),
             proposal("clarify_request", {"reason": "other_account"}),
@@ -99,12 +148,24 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC04")
 def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
-    """Scarta un cambio inventato e rende disponibile il contesto per la conversione."""
+    """Richiede un tool e rende disponibile il contesto per la conversione.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Il secondo turno eredita la domanda e il risultato effettivo del primo."""
+        """Il secondo turno eredita la domanda e il risultato effettivo del primo.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         model = Scripted(
-            ModelReply(text="Cambio inventato: 2,03 USD"),
+            ModelReply(),
             proposal("get_exchange_rate", {"base": "EUR", "quote": "USD"}),
             proposal("convert_currency", {"base": "USD", "quote": "EUR", "amount": "100"}),
         )
@@ -124,16 +185,37 @@ def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC06")
 def test_lost_write_response_recovers_single_receipt(db_path: Path) -> None:
-    """Simula la perdita del risultato dopo la registrazione del bonifico."""
+    """Simula la perdita del risultato dopo la registrazione del bonifico.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Il recupero consulta il movimento e non esegue un secondo addebito."""
+        """Il recupero consulta il movimento e non esegue un secondo addebito.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         model = Scripted(proposal("preview_transfer", PROPOSAL))
         async with session(db_path) as client:
             original = client.call_tool
 
             async def lose_response(name: str, arguments: dict) -> object:
-                """Scarta soltanto la risposta della scrittura."""
+                """Scarta soltanto la risposta della scrittura.
+
+                Parametri:
+                    name: strumento MCP da invocare sul client originale.
+                    arguments: parametri inoltrati senza modificarli.
+                Restituisce:
+                    Il risultato reale per le letture; dopo execute_transfer solleva invece
+                    BrokenResourceError, simulando la perdita della risposta dopo l’addebito.
+                    Permette di verificare il recupero senza duplicare il bonifico.
+                """
                 result = await original(name, arguments)
                 if name == "execute_transfer":
                     raise BrokenResourceError
@@ -153,10 +235,22 @@ def test_lost_write_response_recovers_single_receipt(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC02")
 def test_unavailable_tool_returns_to_model_within_bounds(db_path: Path) -> None:
-    """Da una proposta non disponibile si può recuperare con un tool valido."""
+    """Da una proposta non disponibile si può recuperare con un tool valido.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Verifica che il tool inventato non raggiunga il server."""
+        """Verifica che il tool inventato non raggiunga il server.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         model = Scripted(proposal("invented", {}), proposal("get_balance", {}))
         async with session(db_path) as client:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
@@ -169,10 +263,22 @@ def test_unavailable_tool_returns_to_model_within_bounds(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC03")
 def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
-    """Usa la rete indicata dal cliente e include entrambe in una domanda generica."""
+    """Usa la rete indicata dal cliente e include entrambe in una domanda generica.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Inoltra la rete proposta dal modello senza ricavarla dal testo."""
+        """Inoltra la rete proposta dal modello senza ricavarla dal testo.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         both_networks = proposal("get_atm_fees", {})
         other_only = proposal("get_atm_fees", {"network": "other"})
         async with session(db_path, "CL002") as mcp:
@@ -189,9 +295,22 @@ def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC02")
 def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> None:
-    """Chiede di correggere un limite a oggetto prima di invocare MCP."""
+    """Chiede di correggere un limite a oggetto prima di invocare MCP.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
+        """Esegue in modo asincrono lo scenario della funzione di test esterna.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         model = Scripted(
             proposal("list_movements", {"limit": {"type": "integer", "value": 1}}),
             proposal("list_movements", {"limit": 1}),
@@ -212,7 +331,13 @@ def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> Non
 
 
 def test_sanitizes_sensitive_fields_in_logs() -> None:
-    """Maschera IBAN e autorizzazione anche dentro le strutture dei messaggi."""
+    """Maschera IBAN e autorizzazione anche dentro le strutture dei messaggi.
+
+    Non riceve parametri; prepara i dati di prova all’interno della funzione.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     value = logged(
         [
             {"role": "user", "content": REQUEST},
@@ -227,15 +352,28 @@ def test_sanitizes_sensitive_fields_in_logs() -> None:
 def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
     db_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Legge il conto corrente e lascia l’IBAN fuori dal contesto del modello."""
+    """Legge il conto corrente e lascia l’IBAN fuori dal contesto del modello.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+        caplog: fixture pytest che cattura i log per verificare il mascheramento dei dati.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Confronta i due profili e controlla la cronologia e il catalogo del modello."""
+        """Confronta i due profili e controlla la cronologia e il catalogo del modello.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             iban_call = proposal("get_account_iban", {})
             plus_iban = DEMO_ACCOUNT_IBANS["AC002"]
             model = Scripted(
-                ModelReply(text=f"Il tuo IBAN è {plus_iban}"),
+                ModelReply(),
                 iban_call,
                 proposal("clarify_request", {"reason": "other_account"}),
                 proposal("clarify_request", {"reason": "help"}),
@@ -271,8 +409,73 @@ def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
         asyncio.run(check())
 
 
+@pytest.mark.use_case("UC02")
+def test_adapter_ignores_invented_text_and_reads_iban_through_mcp(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Una risposta Ollama inventata non sostituisce il dato letto dal database.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+        monkeypatch: sostituzioni temporanee di pytest, ripristinate a fine prova.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
+    responses = iter(
+        [
+            {"role": "assistant", "content": "<think>Ipotesi</think>Il tuo IBAN è INVENTATO"},
+            {
+                "role": "assistant",
+                "content": "Ancora INVENTATO",
+                "tool_calls": [{"function": {"name": "get_account_iban", "arguments": {}}}],
+            },
+        ]
+    )
+
+    async def fake_chat(self, **kwargs) -> ChatResponse:
+        """Simula il servizio Ollama, mantenendo reale l’adattatore e il percorso MCP.
+
+        Parametri:
+            self: client AsyncClient sul quale pytest sostituisce il metodo chat.
+            kwargs: argomenti della chiamata Ollama, accettati ma non usati nel copione.
+        Restituisce:
+            ChatResponse successiva, prima con testo inventato e poi con un tool valido.
+            Non chiama il servizio Ollama: il test mantiene reali adattatore, MCP e DB.
+        """
+        return ChatResponse(message=next(responses), done_reason="stop")
+
+    monkeypatch.setattr(AsyncClient, "chat", fake_chat)
+
+    async def check() -> None:
+        """Verifica la risposta dopo il nuovo tentativo richiesto dall’harness.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
+        model = OllamaModel(load_settings(Path("config.toml")))
+        try:
+            async with session(db_path) as client:
+                harness = Harness(model, client, KEY, logging.getLogger("test"))
+                result = await harness.run("Mostrami il mio IBAN")
+                assert DEMO_ACCOUNT_IBANS["AC001"] in result.text
+                assert "INVENTATO" not in result.text
+        finally:
+            await model.close()
+
+    asyncio.run(check())
+
+
 def test_model_can_be_changed_in_toml(tmp_path: Path) -> None:
-    """La configurazione seleziona un modello compatibile senza toccare i sorgenti."""
+    """La configurazione seleziona un modello compatibile senza toccare i sorgenti.
+
+    Parametri:
+        tmp_path: cartella temporanea pytest per creare file senza toccare quelli del progetto.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     config = tmp_path / "model.toml"
     content = Path("config.toml").read_text()
     config.write_text(content.replace("qwen2.5:3b", "altro-modello:3b"))
@@ -286,10 +489,23 @@ def test_model_can_be_changed_in_toml(tmp_path: Path) -> None:
 def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
     db_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Verifica rubrica, nome esatto, conferma e isolamento via MCP."""
+    """Verifica rubrica, nome esatto, conferma e isolamento via MCP.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+        caplog: fixture pytest che cattura i log per verificare il mascheramento dei dati.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
 
     async def check() -> None:
-        """Il modello propone la ricerca, mentre il backend restituisce la rubrica locale."""
+        """Il modello propone la ricerca, mentre il backend restituisce la rubrica locale.
+
+        Non riceve parametri: usa le fixture e i dati dello scenario esterno.
+        Restituisce None; le asserzioni segnalano eventuali risultati diversi da quelli attesi.
+        Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
+        """
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             directory_call = proposal("list_beneficiaries", {})
             first_model = Scripted(

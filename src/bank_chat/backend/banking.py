@@ -56,7 +56,12 @@ class TransferReceipt(BaseModel):
     balance_cents: int
 
     def text(self) -> str:
-        """Mantiene la ricevuta leggibile anche dalla CLI."""
+        """Mantiene la ricevuta leggibile anche dalla CLI.
+
+        Non riceve parametri: legge i campi della ricevuta nell’istanza.
+        Restituisce una stringa con riferimento, destinatario, costi e saldo disponibile
+        alla lettura della ricevuta. Non consulta il DB e non ricalcola il saldo.
+        """
         return (
             f"Bonifico simulato registrato. Riferimento: {self.reference}\n"
             f"Beneficiario: {self.beneficiary} | IBAN: {self.masked_iban}\n"
@@ -71,7 +76,15 @@ class BankError(ValueError):
 
 
 def decimal_amount(value: str) -> Decimal:
-    """Converte un importo esplicito con al massimo due cifre decimali."""
+    """Converte un importo esplicito con al massimo due cifre decimali.
+
+    Parametri:
+        value: importo positivo come testo, con punto o virgola e al massimo due decimali.
+    Restituisce:
+        Decimal esatto, senza gli errori di rappresentazione dei numeri float.
+    Errori:
+        BankError per formato errato, importo nullo o negativo, o valore oltre MAX_AMOUNT.
+    """
     value = value.strip()
     if not re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?", value):
         raise BankError("Indica un importo positivo con al massimo due decimali.")
@@ -82,12 +95,28 @@ def decimal_amount(value: str) -> Decimal:
 
 
 def normalize_iban(value: str) -> str:
-    """Compatta l’IBAN per il confronto tra domanda e proposta."""
+    """Compatta l’IBAN per il confronto tra domanda e proposta.
+
+    Parametri:
+        value: IBAN digitato, eventualmente con spazi e lettere minuscole.
+    Restituisce:
+        Stringa senza spazi e in maiuscolo. Non verifica lunghezza o cifre di controllo;
+        per la validazione completa va usata valid_iban().
+    """
     return "".join(value.split()).upper()
 
 
 def valid_iban(value: str) -> str:
-    """Valida la forma dell’IBAN italiano e il suo controllo MOD 97."""
+    """Valida la forma dell’IBAN italiano e il suo controllo MOD 97.
+
+    Parametri:
+        value: IBAN da normalizzare e verificare prima di preparare un bonifico.
+    Restituisce:
+        IBAN italiano normalizzato di 27 caratteri con controllo MOD 97 valido.
+    Errori:
+        BankError se forma o cifre di controllo non sono valide. Il controllo non
+        dimostra che il conto esista o appartenga al beneficiario dichiarato.
+    """
     iban = normalize_iban(value)
     if not re.fullmatch(r"IT[0-9]{2}[A-Z][0-9]{10}[A-Z0-9]{12}", iban):
         raise BankError("Indica un IBAN italiano completo di 27 caratteri.")
@@ -99,7 +128,15 @@ def valid_iban(value: str) -> str:
 
 
 def money(cents: int, currency: str = "EUR") -> str:
-    """Formatta i centesimi con la virgola decimale."""
+    """Formatta i centesimi con la virgola decimale.
+
+    Parametri:
+        cents: importo in centesimi interi, anche negativo per i movimenti in uscita.
+        currency: codice della valuta da mostrare; EUR se non specificato.
+    Restituisce:
+        Testo con due decimali e valuta, per esempio «50,00 EUR».
+        Non effettua conversioni tra valute.
+    """
     return f"{Decimal(cents) / 100:.2f}".replace(".", ",") + f" {currency}"
 
 
@@ -116,7 +153,12 @@ class Transfer:
     expires_at: datetime
 
     def details(self) -> TransferDetails:
-        """Espone alla UI i valori conservati nella proposta."""
+        """Espone alla UI i valori conservati nella proposta.
+
+        Non riceve parametri: usa i dati immutabili della proposta nell’istanza.
+        Restituisce TransferDetails con conto mascherato, IBAN, importo, commissione,
+        totale e scadenza. Serve al riepilogo dell’interfaccia; non scrive nel DB.
+        """
         return TransferDetails(
             account=f"•••{self.account_id[-3:]}",
             beneficiary=self.beneficiary,
@@ -128,7 +170,12 @@ class Transfer:
         )
 
     def summary(self) -> str:
-        """Mostra al cliente esattamente i valori che verranno usati."""
+        """Mostra al cliente esattamente i valori che verranno usati.
+
+        Non riceve parametri: usa gli stessi dati della proposta mostrata dalla UI.
+        Restituisce il riepilogo testuale per la CLI, con importo e commissione sommati.
+        Non registra l’operazione e non costituisce una conferma del cliente.
+        """
         return (
             f"Bonifico simulato da conto •••{self.account_id[-3:]}\n"
             f"Beneficiario: {self.beneficiary}\n"
@@ -143,19 +190,40 @@ class Banking:
     """Esegue le operazioni sul conto del profilo associato al server MCP."""
 
     def __init__(self, path: Path, customer_id: str) -> None:
-        """Fissa il cliente per la durata della sessione locale."""
+        """Fissa il cliente per la durata della sessione locale.
+
+        Parametri:
+            path: percorso del database SQLite su cui operare.
+            customer_id: cliente fissato all’avvio del processo MCP; limita l’accesso al suo conto.
+        Effetti:
+            Memorizza il contesto senza aprire connessioni o restituire valori.
+        """
         self.path = path
         self.customer_id = customer_id
 
     def account(self, connection: sqlite3.Connection) -> sqlite3.Row:
-        """Usa il cliente della sessione per tutte le operazioni sul conto."""
+        """Usa il cliente della sessione per tutte le operazioni sul conto.
+
+        Parametri:
+            connection: connessione già aperta, eventualmente nella transazione di scrittura.
+        Restituisce:
+            Riga SQLite con conto, nome del cliente e piano tariffario di self.customer_id.
+        Errori:
+            BankError se il cliente della sessione non ha un conto disponibile.
+            Riusa la connessione ricevuta per mantenere la stessa transazione del chiamante.
+        """
         account = sqlite.own_account(connection, self.customer_id)
         if account is None:
             raise BankError("Conto demo non disponibile per questo profilo.")
         return account
 
     def balance(self) -> str:
-        """Presenta il saldo disponibile."""
+        """Presenta il saldo disponibile.
+
+        Non riceve parametri: legge il conto di self.customer_id nel DB self.path.
+        Restituisce una stringa con saldo disponibile, valuta e conto mascherato.
+        È una lettura; BankError segnala un conto assente e gli errori SQLite si propagano.
+        """
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             return (
@@ -164,7 +232,12 @@ class Banking:
             )
 
     def profile(self) -> Profile:
-        """Recupera nome e conto associati al cliente della sessione."""
+        """Recupera nome e conto associati al cliente della sessione.
+
+        Non riceve parametri: usa il cliente fissato nell’istanza.
+        Restituisce Profile con nome, conto mascherato e piano tariffario per il saluto.
+        Legge il database senza modificarlo; BankError segnala un conto non disponibile.
+        """
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             return Profile(
@@ -174,7 +247,13 @@ class Banking:
             )
 
     def account_iban(self) -> str:
-        """Mostra l’IBAN conservato per il conto della sessione."""
+        """Mostra l’IBAN conservato per il conto della sessione.
+
+        Non riceve parametri: legge l’IBAN del conto del cliente della sessione.
+        Restituisce il testo con IBAN completo e riferimento mascherato del conto.
+        Solleva BankError se manca il conto o se il database non contiene l’IBAN.
+        Il valore proviene dal DB e non viene ricostruito dal modello.
+        """
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             if "iban" not in account.keys() or not account["iban"]:
@@ -184,7 +263,12 @@ class Banking:
             return f"IBAN del conto •••{account['id'][-3:]}: {account['iban']}"
 
     def beneficiaries(self) -> list[Beneficiary]:
-        """Restituisce i contatti del solo cliente associato al processo MCP."""
+        """Restituisce i contatti del solo cliente associato al processo MCP.
+
+        Non riceve parametri: filtra la tabella beneficiaries per self.customer_id.
+        Restituisce una lista di Beneficiary con nome e IBAN, vuota se non ci sono contatti.
+        Non modifica la rubrica; gli errori SQLite vengono gestiti dal server MCP.
+        """
         with sqlite.connect(self.path) as connection:
             return [
                 Beneficiary(name=row["name"], iban=row["iban"])
@@ -192,7 +276,18 @@ class Banking:
             ]
 
     def movements(self, limit: int, reference: str | None) -> str | TransferReceipt:
-        """Elenca i movimenti oppure restituisce la ricevuta del proprio conto."""
+        """Elenca i movimenti oppure restituisce la ricevuta del proprio conto.
+
+        Parametri:
+            limit: numero massimo di movimenti richiesti; il tool MCP lo limita a 1–20.
+            reference: identificativo del bonifico da cercare; None per l’elenco recente.
+        Restituisce:
+            Testo con data, causale e importo dei movimenti, oppure TransferReceipt
+            se è specificato reference; in quel caso limit non viene usato.
+        Errori:
+            BankError se il conto o la ricevuta del suo bonifico non sono disponibili.
+            La ricerca è sempre limitata al conto del cliente della sessione.
+        """
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             if reference:
@@ -208,7 +303,16 @@ class Banking:
         return "\n".join(lines) if lines else "Nessun movimento per il conto della sessione."
 
     def atm_fees(self, network: str | None) -> str:
-        """Seleziona per ogni rete la tariffa più recente del piano del conto."""
+        """Seleziona per ogni rete la tariffa più recente del piano del conto.
+
+        Parametri:
+            network: own per ATM della banca, other per altre banche, None per entrambe.
+                I valori ammessi sono verificati dallo schema del tool MCP.
+        Restituisce:
+            Testo con le tariffe attualmente valide del piano del conto e le date di validità.
+            Per ogni rete sceglie la tariffa più recente o segnala quella non disponibile.
+            Legge il DB senza addebitare commissioni.
+        """
         with sqlite.connect(self.path) as connection:
             account = self.account(connection)
             fees = sqlite.active_fees(
@@ -230,7 +334,15 @@ class Banking:
         return "\n".join(lines)
 
     def info(self, topic: str) -> str:
-        """Risponde usando la voce di catalogo e la sua provenienza."""
+        """Risponde usando la voce di catalogo e la sua provenienza.
+
+        Parametri:
+            topic: chiave del catalogo comune della banca, come assistenza oppure orari.
+        Restituisce:
+            Risposta testuale con fonte e data di aggiornamento.
+        Errori:
+            BankError se l’argomento non è presente. Non legge dati di altri clienti.
+        """
         with sqlite.connect(self.path) as connection:
             row = sqlite.bank_info(connection, topic)
         if row is None:
@@ -240,7 +352,19 @@ class Banking:
         return f"{row['answer']}\nFonte: {row['source']}, aggiornamento {row['updated_on']}."
 
     def exchange(self, base: str, quote: str, amount: str | None = None) -> str:
-        """Legge il tasso e calcola la conversione con aritmetica decimale."""
+        """Legge il tasso e calcola la conversione con aritmetica decimale.
+
+        Parametri:
+            base: valuta di partenza, normalizzata in maiuscolo.
+            quote: valuta di destinazione.
+            amount: importo nella valuta base come testo; None per mostrare soltanto il tasso.
+        Restituisce:
+            Testo con ultimo tasso non futuro, data e fonte; se amount è presente,
+            anche l’importo convertito con arrotondamento ROUND_HALF_UP a due decimali.
+        Errori:
+            BankError per coppia non disponibile o importo invalido. Può usare il tasso
+            inverso; il calcolo è informativo e non modifica i saldi.
+        """
         base, quote = base.strip().upper(), quote.strip().upper()
         with sqlite.connect(self.path) as connection:
             row = sqlite.latest_rate(connection, base, quote, datetime.now(UTC).date().isoformat())
@@ -267,7 +391,19 @@ class Banking:
         return result
 
     def preview(self, reference: str, iban: str, beneficiary: str, amount: str) -> Transfer:
-        """Valida il bonifico e restituisce un preventivo senza scritture SQLite."""
+        """Valida il bonifico e restituisce un preventivo senza scritture SQLite.
+
+        Parametri:
+            reference: riferimento univoco generato dal server per la proposta.
+            iban: destinazione italiana, da normalizzare e validare.
+            beneficiary: nome dichiarato del destinatario, da ripulire dagli spazi ripetuti.
+            amount: importo in euro come testo con al massimo due decimali.
+        Restituisce:
+            Transfer con importo in centesimi, tariffa vigente e scadenza tra tre minuti.
+        Errori:
+            BankError per dati non validi, conto o tariffa assenti, oppure fondi insufficienti.
+            Legge il saldo ma non lo riserva: alla conferma deve essere controllato di nuovo.
+        """
         iban = valid_iban(iban)
         beneficiary = " ".join(beneficiary.split())
         if not 2 <= len(beneficiary) <= 80 or not any(char.isalpha() for char in beneficiary):
@@ -286,7 +422,21 @@ class Banking:
         )
 
     def execute(self, reference: str, proposal: Transfer | None) -> TransferReceipt:
-        """Controlla proposta e saldo entro una transazione idempotente."""
+        """Controlla proposta e saldo entro una transazione idempotente.
+
+        Parametri:
+            reference: riferimento della disposizione confermata, usato anche contro i duplicati.
+            proposal: proposta conservata dal server; può essere None nel recupero di un esito.
+        Restituisce:
+            TransferReceipt dell’operazione registrata, con saldo disponibile alla lettura.
+        Effetti:
+            Se la ricevuta esiste sul conto corrente la restituisce senza un nuovo addebito.
+            Altrimenti verifica proposta, scadenza, tariffa e fondi e registra saldo,
+            bonifico e movimento nella stessa transazione. Un errore provoca il rollback.
+        Errori:
+            BankError per controlli falliti; gli errori SQLite si propagano al server MCP.
+            La verifica della firma di conferma avviene prima, nel tool execute_transfer.
+        """
         with sqlite.connect(self.path, write=True) as connection:
             account = self.account(connection)
             previous = sqlite.receipt(connection, account["id"], reference)
@@ -321,7 +471,17 @@ class Banking:
 
 
 def transfer_fee(connection: sqlite3.Connection, plan_id: str, now: datetime) -> int:
-    """Legge la commissione vigente per il bonifico online."""
+    """Legge la commissione vigente per il bonifico online.
+
+    Parametri:
+        connection: connessione del chiamante per leggere la tariffa nella stessa transazione.
+        plan_id: piano tariffario associato al conto.
+        now: istante di riferimento; la ricerca usa la sua data.
+    Restituisce:
+        Commissione intera in centesimi per un bonifico online.
+    Errori:
+        BankError se non è disponibile una tariffa valida per il piano.
+    """
     fees = sqlite.active_fees(connection, plan_id, "transfer", now.date().isoformat())
     for fee in fees:
         if fee["network"] == "online":
@@ -330,7 +490,14 @@ def transfer_fee(connection: sqlite3.Connection, plan_id: str, now: datetime) ->
 
 
 def receipt_from_row(row: sqlite3.Row) -> TransferReceipt:
-    """Compone la ricevuta con i dati persistiti e l’IBAN mascherato."""
+    """Compone la ricevuta con i dati persistiti e l’IBAN mascherato.
+
+    Parametri:
+        row: riga ottenuta da sqlite.receipt(), con dati del bonifico e saldo corrente.
+    Restituisce:
+        TransferReceipt con conto e IBAN mascherati e totale comprensivo di commissione.
+        Non interroga il DB: il saldo è quello già contenuto nella riga ricevuta.
+    """
     return TransferReceipt(
         reference=row["reference"],
         account=f"•••{row['account_id'][-3:]}",

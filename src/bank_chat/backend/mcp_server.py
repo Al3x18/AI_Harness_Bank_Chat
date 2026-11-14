@@ -41,13 +41,30 @@ class Result(BaseModel):
 
 
 def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
-    """Registra gli strumenti per il cliente fissato prima delle chiamate MCP."""
+    """Registra gli strumenti per il cliente fissato prima delle chiamate MCP.
+
+    Parametri:
+        path: file SQLite usato dalle operazioni bancarie.
+        customer_id: cliente associato al processo; i tool non possono cambiarlo.
+        confirm_key: segreto condiviso con l’harness per verificare le conferme.
+    Restituisce:
+        FastMCP con gli undici strumenti registrati, ancora da avviare con run().
+        Ogni server conserva una sola proposta in attesa, separata dal database.
+    """
     server = FastMCP("Banca Demo", log_level="WARNING")
     banking = Banking(path, customer_id)
     pending: Transfer | None = None
 
     def reply(operation: Callable[[], str | TransferReceipt]) -> Result:
-        """Traduce errori di dominio in risultati senza dettagli interni."""
+        """Traduce errori di dominio in risultati senza dettagli interni.
+
+        Parametri:
+            operation: funzione senza argomenti che esegue l’operazione bancaria richiesta.
+        Restituisce:
+            Result con messaggio ed eventuale ricevuta. Traduce BankError e sqlite3.Error
+            in ok=False senza esporre dettagli interni del database.
+            Gli altri errori si propagano; gli effetti dipendono dall’operazione ricevuta.
+        """
         try:
             result = operation()
         except BankError as exc:
@@ -61,6 +78,9 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     @server.tool()
     def get_profile() -> Result:
         """Fornisce nome e conto mascherato del cliente corrente."""
+        # Ingresso: nessun parametro; usa il cliente fissato in build_server().
+        # Uscita: Result con nome e oggetto Profile per il saluto, oppure ok=False
+        # se conto o database non sono disponibili. Non modifica dati.
         try:
             profile = banking.profile()
         except BankError as exc:
@@ -72,16 +92,26 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     @server.tool()
     def get_balance() -> Result:
         """Restituisce il saldo del cliente della sessione."""
+        # Ingresso: nessun parametro; legge il solo conto della sessione.
+        # Uscita: Result con saldo formattato nel messaggio, oppure rifiuto applicativo.
+        # Non modifica il saldo e non permette di scegliere un altro cliente.
         return reply(banking.balance)
 
     @server.tool()
     def get_account_iban() -> Result:
         """Legge l’IBAN del proprio conto. Usalo per richieste come «Sai dirmi il mio IBAN?»."""
+        # Ingresso: nessun parametro; il conto è determinato dal cliente della sessione.
+        # Uscita: Result con l’IBAN completo letto dal database, oppure errore comprensibile.
+        # È una lettura: nessun IBAN viene generato o inventato dal modello.
         return reply(banking.account_iban)
 
     @server.tool()
     def list_beneficiaries() -> Result:
         """Elenca i nomi e gli IBAN nella rubrica del cliente della sessione."""
+        # Ingresso: nessun parametro; la rubrica è filtrata per il cliente corrente.
+        # Uscita: Result con elenco testuale e lista beneficiaries, anche vuota.
+        # Un errore SQLite produce ok=False con indicazione di aggiornare la demo.
+        # Non aggiunge contatti e non mostra rubriche di altri clienti.
         try:
             contacts = banking.beneficiaries()
         except sqlite3.Error:
@@ -99,26 +129,50 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         limit: Annotated[int, Field(ge=1, le=20)] = 5, reference: Reference | None = None
     ) -> Result:
         """Mostra gli ultimi movimenti o cerca la ricevuta per riferimento esatto."""
+        # Parametri:
+        #     limit: massimo 1–20 movimenti, con valore predefinito 5.
+        #     reference: riferimento facoltativo di una ricevuta; se presente prevale su limit.
+        # Uscita: Result con elenco testuale oppure ricevuta strutturata del proprio conto.
+        # Non registra movimenti; errori di dominio e database passano attraverso reply().
         return reply(lambda: banking.movements(limit, reference))
 
     @server.tool()
     def get_atm_fees(network: Literal["own", "other"] | None = None) -> Result:
         """Cerca commissioni di prelievo. own è ATM della banca, other di altre banche."""
+        # Parametri:
+        #     network: own per la rete della banca, other per altre banche, None per entrambe.
+        # Uscita: Result con tariffe vigenti del piano del cliente e relative date.
+        # Consulta le condizioni; non esegue un prelievo e non addebita commissioni.
         return reply(lambda: banking.atm_fees(network))
 
     @server.tool()
     def get_bank_info(topic: Literal["assistenza", "orari"]) -> Result:
         """Consulta i canali di assistenza oppure gli orari degli sportelli."""
+        # Parametri:
+        #     topic: argomento ammesso, assistenza oppure orari.
+        # Uscita: Result con informazione comune, fonte e data di aggiornamento.
+        # Legge il catalogo della banca senza modificare dati.
         return reply(lambda: banking.info(topic))
 
     @server.tool()
     def get_exchange_rate(base: Currency = "EUR", quote: Currency = "USD") -> Result:
         """Mostra quante unità di quote equivalgono a una unità di base."""
+        # Parametri:
+        #     base: codice di tre lettere della valuta di partenza, EUR se omesso.
+        #     quote: codice di tre lettere della valuta di arrivo, USD se omesso.
+        # Uscita: Result con tasso informativo, verso, data e fonte, o dato indisponibile.
+        # Non aggiorna le quotazioni e non effettua cambi sul conto.
         return reply(lambda: banking.exchange(base, quote))
 
     @server.tool()
     def convert_currency(amount: Amount, base: Currency, quote: Currency) -> Result:
         """Converte amount espresso nella valuta base verso la valuta quote."""
+        # Parametri:
+        #     amount: importo decimale come testo nella valuta di partenza.
+        #     base: codice di tre lettere della valuta di partenza.
+        #     quote: codice di tre lettere della valuta di destinazione.
+        # Uscita: Result con conversione arrotondata, tasso, data e fonte, oppure rifiuto.
+        # Il servizio usa Decimal; i saldi non cambiano.
         return reply(lambda: banking.exchange(base, quote, amount))
 
     @server.tool()
@@ -128,6 +182,13 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         amount: Amount,
     ) -> Result:
         """Prepara il riepilogo di un bonifico in EUR con dati dichiarati dal cliente."""
+        # Parametri:
+        #     iban: destinazione italiana completa da validare.
+        #     beneficiary: nome del destinatario dichiarato dal cliente.
+        #     amount: importo in euro come testo, poi convertito in centesimi dal servizio.
+        # Uscita: Result con riferimento, dettagli e riepilogo oppure motivo del rifiuto.
+        # Sostituisce la proposta precedente in memoria, anche se la nuova richiesta
+        # fallisce. Non registra bonifici: la scrittura richiede execute_transfer.
         nonlocal pending
         pending = None
         try:
@@ -146,6 +207,13 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     @server.tool()
     def execute_transfer(reference: Reference, authorization: str) -> Result:
         """Registra la proposta con l’autorizzazione della conferma esplicita."""
+        # Parametri:
+        #     reference: riferimento della proposta confermata o di un bonifico già registrato.
+        #     authorization: firma HMAC esadecimale prodotta dall’harness dopo la conferma.
+        # Uscita: Result con ricevuta e saldo oppure ok=False per un rifiuto.
+        # Verifica la firma prima di consumare la proposta. Il servizio bancario esegue
+        # la transazione e riconosce i riferimenti già registrati per evitare duplicati.
+        # Questo tool non viene offerto al modello nel catalogo della conversazione.
         nonlocal pending
         expected = hmac.digest(confirm_key.encode(), reference.encode(), "sha256").hex()
         if not confirm_key or not secrets.compare_digest(authorization.encode(), expected.encode()):
@@ -159,7 +227,13 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
 
 def main() -> None:
-    """Avvia il processo MCP locale lasciando lo stdout al protocollo."""
+    """Avvia il processo MCP locale lasciando lo stdout al protocollo.
+
+    Non riceve parametri Python: legge --db e --customer dalla riga di comando
+    e la chiave di conferma dalla variabile indicata da SECRET_ENV.
+    Avvia il server su stdio e resta in esecuzione finché il trasporto è aperto.
+    Non restituisce dati applicativi su stdout, riservato ai messaggi MCP.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--customer", required=True)

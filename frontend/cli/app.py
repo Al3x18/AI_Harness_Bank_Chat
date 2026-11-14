@@ -72,7 +72,8 @@ async def application(args: argparse.Namespace) -> None:
     print("Banca Demo — ambiente universitario con conti e bonifici simulati.")
     customer = choose_profile()
     async with open_session(customer, args.db, args.logs, settings) as (harness, path):
-        print(f"Ciao, {await harness.profile_name()}. Cosa posso fare per te?")
+        profile = await harness.profile()
+        print(f"Ciao, {profile.name}. Cosa posso fare per te?")
         print(f"Comandi: /aiuto e /esci. Log: {path}\n")
         try:
             await conversation(harness)

@@ -11,6 +11,7 @@ from typing import Literal
 
 from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError as SchemaError
 from mcp import ClientSession, McpError
 from pydantic import ValidationError
 
@@ -134,7 +135,17 @@ class Turn:
 
 
 def redact(value: object) -> object:
-    """Oscura IBAN e campi riservati conservando la struttura dei dati."""
+    """Oscura IBAN e campi riservati conservando la struttura dei dati.
+
+    Parametri:
+        value: testo o struttura di dizionari e liste destinata al log.
+    Restituisce:
+        Una versione con i campi riservati e i pattern riconosciuti mascherati.
+        Le strutture ricevute non vengono modificate; gli altri valori restano uguali.
+    Note:
+        È un filtro sui formati previsti dalla demo, non un riconoscitore universale
+        di dati personali. Non va applicato ai parametri inviati al backend.
+    """
     if isinstance(value, str):
         if value.startswith("La tua rubrica\n"):
             return "Rubrica mostrata [dati dei beneficiari omessi]"
@@ -156,20 +167,45 @@ def redact(value: object) -> object:
 
 
 def private_question(question: str) -> str:
-    """Oscura i dati digitati per un bonifico, anche quando l’IBAN è incompleto."""
+    """Oscura i dati digitati per un bonifico, anche quando l’IBAN è incompleto.
+
+    Parametri:
+        question: domanda originale del cliente, prima della registrazione nel log.
+    Restituisce:
+        Un testo generico se riconosce una richiesta di bonifico, altrimenti
+        la domanda invariata. Serve solo al log, non a interpretare l’intenzione.
+    """
     if TRANSFER_LOG.search(question):
         return "Richiesta di bonifico [dati identificativi omessi]"
     return question
 
 
 def logged(value: object) -> str:
-    """Formatta testo e strutture per i log di sessione."""
+    """Formatta testo e strutture per i log di sessione.
+
+    Parametri:
+        value: testo o dati serializzabili in JSON da registrare.
+    Restituisce:
+        Una stringa filtrata da redact(); le strutture vengono convertite in JSON.
+        Non scrive direttamente nel log e non modifica il valore originale.
+    """
     clean = redact(value)
     return clean if isinstance(clean, str) else json.dumps(clean, ensure_ascii=False)
 
 
 def supplied_transfer_data(question: str, beneficiary: str, amount: str) -> bool:
-    """Confronta nome e importo del riepilogo con i valori della richiesta corrente."""
+    """Confronta nome e importo del riepilogo con i valori della richiesta corrente.
+
+    Parametri:
+        question: richiesta corrente, fonte dei dati autorizzati dal cliente.
+        beneficiary: nome proposto dal modello da riscontrare nella richiesta.
+        amount: importo proposto, espresso come stringa decimale in euro.
+    Restituisce:
+        True solo se il nome è presente e gli importi riconosciuti coincidono
+        con quello proposto. False per assenze, ambiguità o importi non validi.
+    Note:
+        Esclude gli IBAN dal conteggio dei numeri. Non consulta né modifica il DB.
+    """
     text = IBAN.sub(" ", question)
     if not beneficiary.strip() or not mentions_name(text, beneficiary):
         return False
@@ -182,7 +218,15 @@ def supplied_transfer_data(question: str, beneficiary: str, amount: str) -> bool
 
 
 def mentions_name(question: str, name: str) -> bool:
-    """Cerca il nome intero confrontando testo senza distinzioni di maiuscole o spazi."""
+    """Cerca il nome intero confrontando testo senza distinzioni di maiuscole o spazi.
+
+    Parametri:
+        question: testo in cui cercare il nominativo.
+        name: nome completo da confrontare, anche proveniente dalla rubrica.
+    Restituisce:
+        True se il nome compare come sequenza intera; normalizza maiuscole e spazi.
+        Non usa somiglianza fonetica o correzione dei nomi per evitare falsi abbinamenti.
+    """
     name = " ".join(name.split()).casefold()
     return bool(
         re.search(rf"(?<!\w){re.escape(name)}(?!\w)", " ".join(question.split()).casefold())
@@ -190,8 +234,39 @@ def mentions_name(question: str, name: str) -> bool:
 
 
 def preview_turn(result: Result) -> Turn:
-    """Converte l’esito del tool in un riepilogo da confermare o in una risposta."""
+    """Converte l’esito del tool in un riepilogo da confermare o in una risposta.
+
+    Parametri:
+        result: risultato MCP che contiene messaggio ed eventuale proposta.
+    Restituisce:
+        Turn con testo, riferimento da confermare e dettagli del bonifico.
+        Si limita a convertire la rappresentazione: non esegue il pagamento.
+    """
     return Turn(result.message, pending_reference=result.reference, transfer=result.transfer)
+
+
+def schema_feedback(name: str, error: SchemaError) -> str:
+    """Descrive il vincolo violato senza riportare valori sensibili del cliente.
+
+    Parametri:
+        name: nome dello strumento la cui proposta non rispetta lo schema.
+        error: errore prodotto dal validatore JSON Schema sugli argomenti.
+    Restituisce:
+        Testo con campo e vincolo violato; per tipo o campi mancanti aggiunge
+        indicazioni che permettono al modello di correggere la proposta.
+        Non include i valori degli argomenti ricevuti.
+    """
+    field = ".".join(map(str, error.absolute_path)) or "arguments"
+    message = (
+        f"Parametri non validi per {name}. "
+        f"Campo {field}, vincolo dello schema: {error.validator}."
+    )
+    if error.validator == "type":
+        message += f" Tipo atteso: {error.validator_value}."
+    elif error.validator == "required":
+        missing = ", ".join(key for key in error.validator_value if key not in error.instance)
+        message += f" Parametri mancanti: {missing}."
+    return message
 
 
 class Harness:
@@ -200,7 +275,17 @@ class Harness:
     def __init__(
         self, model: Model, mcp: ClientSession, confirmation_key: str, logger: logging.Logger
     ) -> None:
-        """Memorizza dipendenze, cronologia breve e proposta corrente."""
+        """Memorizza dipendenze, cronologia breve e proposta corrente.
+
+        Parametri:
+            model: adattatore compatibile con Model, sostituibile anche nei test.
+            mcp: sessione MCP già aperta e collegata al cliente corrente.
+            confirmation_key: segreto temporaneo per firmare le conferme applicative.
+            logger: logger della sessione, già configurato con il file di destinazione.
+        Effetti:
+            Inizializza cronologia e riferimenti delle proposte senza chiamare servizi.
+            Non restituisce un valore; la chiusura delle risorse spetta a open_session().
+        """
         self.model = model
         self.mcp = mcp
         self.confirmation_key = confirmation_key
@@ -210,7 +295,14 @@ class Harness:
         self.last_submitted: str | None = None
 
     async def profile(self) -> Profile:
-        """Legge il profilo tramite MCP, fuori dalla conversazione e dai log."""
+        """Legge il profilo tramite MCP, fuori dalla conversazione e dai log.
+
+        Non riceve parametri: get_profile usa il cliente fissato nel processo MCP.
+        Restituisce un Profile validato, usato da CLI e API per il saluto iniziale.
+        Questa lettura resta fuori dal prompt e dal log della conversazione.
+        Solleva ValueError se il risultato non contiene un profilo valido; errori
+        MCP e timeout sono gestiti dal chiamante durante l’apertura della sessione.
+        """
         async with asyncio.timeout(TOOL_TIMEOUT):
             raw = await self.mcp.call_tool("get_profile", {})
         if not raw.isError:
@@ -219,12 +311,18 @@ class Harness:
                 return result.profile
         raise ValueError("Profilo non disponibile nel database demo.")
 
-    async def profile_name(self) -> str:
-        """Restituisce il nome usato dal saluto della CLI."""
-        return (await self.profile()).name
-
     async def run(self, question: str) -> Turn:
-        """Esegue un turno e conserva in memoria il contesto utile alla chat."""
+        """Esegue un turno e conserva in memoria il contesto utile alla chat.
+
+        Parametri:
+            question: messaggio completo ricevuto dalla CLI o dall’API.
+        Restituisce:
+            Turn con risposta, chiarimento, errore o proposta in attesa di conferma.
+        Effetti:
+            Registra richiesta e durata, annulla un’eventuale proposta precedente
+            e avvia respond(). La cronologia può aggiornarsi dopo le letture ammesse.
+            La domanda non costituisce una conferma del bonifico.
+        """
         started = monotonic()
         self.log.info("Richiesta cliente | %s", logged(private_question(question)))
         if self.pending_reference:
@@ -235,7 +333,17 @@ class Harness:
         return result
 
     async def respond(self, question: str) -> Turn:
-        """Mostra al modello gli strumenti consentiti nella conversazione."""
+        """Mostra al modello gli strumenti consentiti nella conversazione.
+
+        Parametri:
+            question: richiesta corrente, limitata a 1.500 caratteri.
+        Restituisce:
+            Turn prodotto dal ciclo o un messaggio di errore comprensibile.
+        Effetti:
+            Scopre i tool MCP, filtra quelli ammessi e adatta gli schemi per il modello.
+            Aggiunge clarify_request e conserva il riferimento della nuova proposta.
+            Traduce gli errori previsti di trasporto e modello in risposte per il cliente.
+        """
         if len(question) > 1500:
             return Turn("La richiesta è troppo lunga. Usa al massimo 1.500 caratteri.")
         try:
@@ -278,7 +386,20 @@ class Harness:
             return Turn(str(exc) if isinstance(exc, ModelError) else "Il modello non ha risposto.")
 
     async def preview_transfer(self, question: str, arguments: dict) -> Result | None:
-        """Verifica i dati proposti e ricava l’IBAN dalla rubrica quando serve."""
+        """Verifica i dati proposti e ricava l’IBAN dalla rubrica quando serve.
+
+        Parametri:
+            question: richiesta originale, usata per verificare nome e importo.
+            arguments: argomenti validati della proposta: beneficiary, amount e,
+                se fornito dal cliente, iban.
+        Restituisce:
+            Result con riepilogo o motivo del rifiuto; None se la chiamata MCP
+            non produce un risultato utilizzabile.
+        Effetti:
+            Se manca l’IBAN, consulta la rubrica del solo cliente della sessione.
+            Richiede una corrispondenza univoca prima di preparare la proposta MCP.
+            Non registra bonifici e non invia la rubrica completa al modello.
+        """
         beneficiary = arguments["beneficiary"]
         amount = arguments["amount"]
         iban = arguments.get("iban")
@@ -325,7 +446,21 @@ class Harness:
         )
 
     async def cycle(self, question: str, functions: dict[str, dict]) -> Turn:
-        """Esegue proposte valide e restituisce i risultati MCP, o chiede una correzione."""
+        """Esegue proposte valide e restituisce i risultati MCP, o chiede una correzione.
+
+        Parametri:
+            question: domanda corrente in linguaggio naturale.
+            functions: catalogo indicizzato per nome, con descrizioni e schemi JSON
+                già selezionati da respond().
+        Restituisce:
+            Turn con dati dei tool, chiarimento, proposta o errore conclusivo.
+        Effetti:
+            Invia istruzioni, cronologia e domanda al modello; valida le chiamate,
+            ne esegue quelle ammesse e può restituire errori al modello per correggerle.
+            Rispetta MAX_STEPS e MAX_CALLS. Conserva al massimo due scambi delle
+            consultazioni ammesse, escludendo richieste con IBAN riconoscibili.
+            La scrittura del bonifico appartiene al percorso separato decide().
+        """
         tools = [{"type": "function", "function": function} for function in functions.values()]
         validators = {
             name: Draft202012Validator(function["parameters"])
@@ -372,19 +507,7 @@ class Harness:
                 if not isinstance(name, str) or name not in validators:
                     last_error = "Strumento indisponibile."
                 elif error := next(validators[name].iter_errors(arguments), None):
-                    field = ".".join(map(str, error.absolute_path)) or "arguments"
-                    constraint = error.validator
-                    last_error = (
-                        f"Parametri non validi per {name}. "
-                        f"Campo {field}, vincolo dello schema: {constraint}."
-                    )
-                    if constraint == "type":
-                        last_error += f" Tipo atteso: {error.validator_value}."
-                    elif constraint == "required":
-                        missing = ", ".join(
-                            key for key in error.validator_value if key not in arguments
-                        )
-                        last_error += f" Parametri mancanti: {missing}."
+                    last_error = schema_feedback(name, error)
                 else:
                     if name == CLARIFY_TOOL:
                         self.log.info("Richiesta di chiarimento | %s", arguments["reason"])
@@ -425,7 +548,19 @@ class Harness:
         return Turn(last_error or "Limite di consultazioni raggiunto. Riformula la domanda.")
 
     async def call_tool(self, name: str, arguments: dict) -> Result | None:
-        """Invoca un tool, con timeout e tracciamento dei soli parametri visibili."""
+        """Invoca un tool, con timeout e tracciamento dei soli parametri visibili.
+
+        Parametri:
+            name: nome dello strumento MCP da invocare.
+            arguments: dizionario dei parametri già controllati dal chiamante.
+        Restituisce:
+            Result validato, anche con ok=False per un rifiuto applicativo; None
+            per un errore MCP dichiarato o una risposta non conforme al contratto.
+        Effetti:
+            Invoca il server entro TOOL_TIMEOUT e registra parametri ed esito filtrati.
+            Non registra la firma di autorizzazione. Gli errori di trasporto e timeout
+            si propagano al percorso che decide come gestirli.
+        """
         visible = {key: value for key, value in arguments.items() if key != "authorization"}
         self.log.info("Tool | %s | %s", name, logged(visible))
         async with asyncio.timeout(TOOL_TIMEOUT):
@@ -447,7 +582,19 @@ class Harness:
         return result
 
     async def decide(self, reference: str, *, confirmed: bool) -> Turn:
-        """Consuma la proposta corrente e inoltra la decisione raccolta dalla CLI."""
+        """Consuma la proposta corrente e inoltra la decisione raccolta dalla CLI.
+
+        Parametri:
+            reference: riferimento del riepilogo mostrato all’utente.
+            confirmed: True per confermare, False per annullare; proviene dal comando
+                dedicato dell’interfaccia, non dalla risposta del modello.
+        Restituisce:
+            Turn con stato cancelled, rejected, booked oppure uncertain.
+        Effetti:
+            Consuma il riferimento in attesa; solo dopo una conferma valida firma
+            la richiesta e chiama execute_transfer. Se manca il riscontro, cerca
+            la ricevuta. Una conferma ripetuta consulta l’esito senza reinviare la scrittura.
+        """
         if confirmed and reference == self.last_submitted:
             return await self.recover_receipt(reference)
         if reference != self.pending_reference:
@@ -473,7 +620,17 @@ class Harness:
         return await self.recover_receipt(reference)
 
     async def recover_receipt(self, reference: str) -> Turn:
-        """Cerca l’addebito registrato senza reinviare il bonifico."""
+        """Cerca l’addebito registrato senza reinviare il bonifico.
+
+        Parametri:
+            reference: riferimento dell’operazione di cui non si conosce l’esito.
+        Restituisce:
+            Turn con la ricevuta trovata oppure stato uncertain e riferimento
+            da usare per una verifica successiva.
+        Effetti:
+            Consulta list_movements sul conto corrente senza inviare nuovi bonifici.
+            Gestisce anche errori di trasporto durante la ricerca.
+        """
         try:
             result = await self.call_tool("list_movements", {"reference": reference})
             if result and result.ok:
@@ -488,7 +645,15 @@ class Harness:
 
 
 def receipt_turn(result: Result, reference: str) -> Turn:
-    """Trasporta la ricevuta strutturata e il testo per la CLI."""
+    """Trasporta la ricevuta strutturata e il testo per la CLI.
+
+    Parametri:
+        result: risultato applicativo della registrazione o della lettura ricevuta.
+        reference: identificativo usato per collegare il risultato all’operazione.
+    Restituisce:
+        Turn booked se result.ok è vero, altrimenti rejected; include l’eventuale
+        ricevuta strutturata e il messaggio per la CLI. Non accede al database.
+    """
     return Turn(
         result.message,
         status="booked" if result.ok else "rejected",

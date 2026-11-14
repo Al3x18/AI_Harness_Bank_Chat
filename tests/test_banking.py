@@ -15,7 +15,14 @@ from bank_chat.backend.database.seed import seed_database, upgrade_database
 
 
 def test_seed_preserves_existing_database(db_path: Path) -> None:
-    """Il seed rifiuta una nuova inizializzazione sulla stessa destinazione."""
+    """Il seed rifiuta una nuova inizializzazione sulla stessa destinazione.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     original = db_path.read_bytes()
     with pytest.raises(FileExistsError):
         seed_database(db_path)
@@ -24,7 +31,14 @@ def test_seed_preserves_existing_database(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC06")
 def test_writing_with_two_confirmations_books_once(db_path: Path) -> None:
-    """Due scritture sullo stesso riferimento restituiscono una sola ricevuta."""
+    """Due scritture sullo stesso riferimento restituiscono una sola ricevuta.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     bank = Banking(db_path, "CL001")
     reference = "a" * 32
     proposal = bank.preview(reference, DEMO_IBAN, "Mario Rossi", "50")
@@ -39,7 +53,14 @@ def test_writing_with_two_confirmations_books_once(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC06")
 def test_cannot_overspend_with_distinct_confirmations(db_path: Path) -> None:
-    """Una seconda proposta perde validità se il primo addebito consuma i fondi."""
+    """Una seconda proposta perde validità se il primo addebito consuma i fondi.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     bank = Banking(db_path, "CL001")
     one = bank.preview("a" * 32, DEMO_IBAN, "Mario Rossi", "700")
     two = bank.preview("b" * 32, DEMO_IBAN, "Mario Rossi", "700")
@@ -51,7 +72,14 @@ def test_cannot_overspend_with_distinct_confirmations(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC06")
 def test_expired_or_changed_fee_proposals_are_rejected(db_path: Path) -> None:
-    """Scadenza e variazione delle commissioni richiedono un nuovo riepilogo."""
+    """Scadenza e variazione delle commissioni richiedono un nuovo riepilogo.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     bank = Banking(db_path, "CL001")
     proposal = bank.preview("c" * 32, DEMO_IBAN, "Mario Rossi", "50")
     expired = replace(proposal, expires_at=datetime.now(UTC) - timedelta(seconds=1))
@@ -70,12 +98,29 @@ def test_expired_or_changed_fee_proposals_are_rejected(db_path: Path) -> None:
 def test_movement_failure_rolls_back_balance_and_transfer(
     db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Un errore a metà della scrittura lascia tutte le tabelle nello stato iniziale."""
+    """Un errore a metà della scrittura lascia tutte le tabelle nello stato iniziale.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+        monkeypatch: sostituzioni temporanee di pytest, ripristinate a fine prova.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     bank = Banking(db_path, "CL001")
     proposal = bank.preview("a" * 32, DEMO_IBAN, "Mario Rossi", "50")
 
     def interrupted(connection: sqlite3.Connection, account_id: str, *args: object) -> bool:
-        """Interrompe la transazione dopo una modifica al saldo."""
+        """Interrompe la transazione dopo una modifica al saldo.
+
+        Parametri:
+            connection: connessione nella transazione bancaria da interrompere.
+            account_id: conto di prova il cui saldo viene temporaneamente azzerato.
+            args: altri parametri di book_transfer, accettati ma inutilizzati nella simulazione.
+        Esito:
+            Solleva sempre sqlite3.OperationalError dopo l’UPDATE; non restituisce un bool.
+            Il test verifica che il rollback ripristini il saldo e impedisca inserimenti parziali.
+        """
         connection.execute("UPDATE accounts SET balance_cents = 0 WHERE id = ?", (account_id,))
         raise sqlite3.OperationalError("interruzione simulata")
 
@@ -88,7 +133,14 @@ def test_movement_failure_rolls_back_balance_and_transfer(
 
 
 def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
-    """Aggiorna un database precedente e verifica che la migrazione sia ripetibile."""
+    """Aggiorna un database precedente e verifica che la migrazione sia ripetibile.
+
+    Parametri:
+        db_path: percorso del database temporaneo popolato per il singolo test.
+    Esito:
+        Restituisce None; pytest segnala un fallimento se un’asserzione non è soddisfatta.
+        Le eventuali scritture riguardano solo il database o i file temporanei della prova.
+    """
     bank = Banking(db_path, "CL001")
     proposal = bank.preview("f" * 32, DEMO_IBAN, "Mario Rossi", "50")
     bank.execute(proposal.reference, proposal)

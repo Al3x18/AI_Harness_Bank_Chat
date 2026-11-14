@@ -24,7 +24,15 @@ class ModelSettings(BaseModel):
 
 
 def load_settings(path: Path) -> ModelSettings:
-    """Legge la sezione del modello e identifica il campo errato."""
+    """Legge la sezione del modello e identifica il campo errato.
+
+    Parametri:
+        path: percorso del TOML; la sezione model contiene i parametri di Ollama.
+    Restituisce:
+        ModelSettings validato, pronto per creare l’adattatore.
+    Errori:
+        ValueError se il file manca, il TOML è errato o i parametri non sono coerenti.
+    """
     try:
         with path.open("rb") as file:
             settings = ModelSettings.model_validate(tomllib.load(file).get("model"))
@@ -40,9 +48,8 @@ def load_settings(path: Path) -> ModelSettings:
 
 @dataclass(frozen=True)
 class ModelReply:
-    """Testo, proposte di tool e informazioni sull’esecuzione."""
+    """Proposte di tool e informazioni sull’esecuzione, senza testo libero."""
 
-    text: str = ""
     calls: list[dict] = field(default_factory=list)
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -53,7 +60,17 @@ class Model(Protocol):
     """Contratto usato dall’harness anche nelle prove con un modello simulato."""
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
-        """Produce una risposta che può includere proposte di chiamata."""
+        """Produce una risposta che può includere proposte di chiamata.
+
+        Parametri:
+            messages: messaggi con ruolo e contenuto, inclusi istruzioni e contesto.
+            tools: descrizioni e schemi degli strumenti che il modello può proporre.
+        Restituisce:
+            ModelReply con chiamate proposte, conteggi dei token e stato di troncamento.
+        Note:
+            È un contratto: l’implementazione concreta deve comunicare con il modello.
+            Una proposta non esegue lo strumento e non autorizza scritture.
+        """
         ...
 
 
@@ -65,12 +82,30 @@ class OllamaModel:
     """Traduce le risposte Ollama nel contratto dell’harness."""
 
     def __init__(self, settings: ModelSettings) -> None:
-        """Crea il client con indirizzo e timeout configurati."""
+        """Crea il client con indirizzo e timeout configurati.
+
+        Parametri:
+            settings: configurazione già validata; stabilisce servizio e timeout.
+        Effetti:
+            Memorizza le opzioni e prepara il client HTTP. Non genera risposte.
+            Non restituisce un valore; il client va chiuso con close().
+        """
         self.settings = settings
         self.client = AsyncClient(host=str(settings.host), timeout=settings.timeout_seconds)
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
-        """Invia un turno con gli strumenti e restituisce la risposta normalizzata."""
+        """Invia un turno con gli strumenti e restituisce la risposta normalizzata.
+
+        Parametri:
+            messages: istruzioni, cronologia ammessa e richiesta corrente dell’harness.
+            tools: catalogo delle funzioni consentite, con i relativi schemi JSON.
+        Restituisce:
+            ModelReply con proposte di chiamata e metadati. Scarta il testo libero:
+            i dati bancari mostrati al cliente devono provenire dai tool MCP.
+        Errori:
+            ModelError se Ollama non è raggiungibile, rifiuta la richiesta o manca
+            il modello configurato. La funzione non invoca tool e non modifica il DB.
+        """
         try:
             response = await self.client.chat(
                 model=self.settings.name,
@@ -94,13 +129,7 @@ class OllamaModel:
             ) from exc
         except (ConnectionError, TimeoutError, OSError, RequestError) as exc:
             raise ModelError("Ollama non è raggiungibile. Controlla che sia avviato.") from exc
-        content = response.message.content or ""
-        if "</think>" in content:
-            content = content.rsplit("</think>", 1)[-1]
-        elif "<think>" in content:
-            content = content.split("<think>", 1)[0]
         return ModelReply(
-            text=content.strip(),
             calls=[call.model_dump() for call in response.message.tool_calls or []],
             input_tokens=response.prompt_eval_count,
             output_tokens=response.eval_count,
@@ -108,5 +137,9 @@ class OllamaModel:
         )
 
     async def close(self) -> None:
-        """Chiude il client asincrono dopo la sessione."""
+        """Chiude il client asincrono dopo la sessione.
+
+        Non riceve parametri: usa il client HTTP creato nell’istanza.
+        Attende la chiusura delle connessioni e restituisce None.
+        """
         await self.client.close()

@@ -24,7 +24,20 @@ DEMO_PROFILES = {"CL001": "Conto Base", "CL002": "Conto Plus"}
 async def open_session(
     customer: str, db: Path, log_dir: Path, settings: ModelSettings
 ) -> AsyncIterator[tuple[Harness, Path]]:
-    """Apre un harness e un processo MCP dedicati al singolo profilo."""
+    """Apre un harness e un processo MCP dedicati al singolo profilo.
+
+    Parametri:
+        customer: identificativo del cliente demo, fissato per tutta la sessione.
+        db: percorso del database esistente passato al processo MCP.
+        log_dir: cartella in cui creare il log testuale della sessione.
+        settings: configurazione validata del modello locale.
+    Fornisce:
+        Nel blocco async with, una coppia (harness pronto, percorso del log).
+    Effetti:
+        Crea una chiave temporanea per le conferme e avvia un processo MCP.
+        All’uscita chiude trasporto, modello e file di log, anche dopo un errore.
+        Errori di avvio e timeout si propagano al chiamante.
+    """
     key = secrets.token_urlsafe(32)
     params = StdioServerParameters(
         command=sys.executable,
@@ -61,7 +74,17 @@ async def open_session(
 
 
 def session_log(directory: Path) -> tuple[Path, logging.FileHandler]:
-    """Crea il file di sessione con marcature orarie UTC."""
+    """Crea il file di sessione con marcature orarie UTC.
+
+    Parametri:
+        directory: cartella dei log, creata se non esiste.
+    Restituisce:
+        Coppia (percorso del TXT, FileHandler aperto) con date espresse in UTC.
+        Il chiamante deve collegare il gestore al logger e poi chiuderlo.
+    Effetti:
+        Crea un nuovo file senza sovrascriverne uno esistente; gli errori di
+        accesso al filesystem si propagano al chiamante.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y-%m-%d_%H-%M-%S")
     path = directory / f"{stamp}_{secrets.token_hex(3)}.txt"
