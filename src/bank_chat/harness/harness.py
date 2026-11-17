@@ -7,7 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from time import monotonic
-from typing import Literal
+from typing import Any, Literal
 
 from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
 from jsonschema import Draft202012Validator
@@ -271,8 +271,16 @@ def schema_feedback(name: str, error: SchemaError) -> str:
     )
     if error.validator == "type":
         message += f" Tipo atteso: {error.validator_value}."
-    elif error.validator == "required":
-        missing = ", ".join(key for key in error.validator_value if key not in error.instance)
+    elif (
+        error.validator == "required"
+        and isinstance(error.validator_value, list)
+        and isinstance(error.instance, dict)
+    ):
+        missing = ", ".join(
+            key
+            for key in error.validator_value
+            if isinstance(key, str) and key not in error.instance
+        )
         message += f" Parametri mancanti: {missing}."
     return message
 
@@ -298,7 +306,7 @@ class Harness:
         self.mcp = mcp
         self.confirmation_key = confirmation_key
         self.log = logger
-        self.history: list[dict] = []
+        self.history: list[dict[str, Any]] = []
         self.pending_reference: str | None = None
         self.last_submitted: str | None = None
 
@@ -357,7 +365,7 @@ class Harness:
         try:
             async with asyncio.timeout(TOOL_TIMEOUT):
                 catalog = (await self.mcp.list_tools()).tools
-            functions = {
+            functions: dict[str, dict[str, Any]] = {
                 tool.name: {
                     "name": tool.name,
                     "description": tool.description,
@@ -393,7 +401,7 @@ class Harness:
             self.log.warning("Modello | %s", type(exc).__name__)
             return Turn(str(exc) if isinstance(exc, ModelError) else "Il modello non ha risposto.")
 
-    async def preview_transfer(self, question: str, arguments: dict) -> Result | None:
+    async def preview_transfer(self, question: str, arguments: dict[str, Any]) -> Result | None:
         """Verifica i dati proposti e ricava l’IBAN dalla rubrica quando serve.
 
         Parametri:
@@ -453,7 +461,7 @@ class Harness:
             PREVIEW_TOOL, {"iban": iban, "beneficiary": beneficiary, "amount": amount}
         )
 
-    async def cycle(self, question: str, functions: dict[str, dict]) -> Turn:
+    async def cycle(self, question: str, functions: dict[str, dict[str, Any]]) -> Turn:
         """Esegue proposte valide e restituisce i risultati MCP, o chiede una correzione.
 
         Parametri:
@@ -515,6 +523,13 @@ class Harness:
                 arguments = function.get("arguments") if isinstance(function, dict) else None
                 if not isinstance(name, str) or name not in validators:
                     last_error = "Strumento indisponibile."
+                elif not isinstance(arguments, dict):
+                    # Gli argomenti devono essere un oggetto JSON. Il controllo
+                    # esplicito rende il tipo noto anche all’analizzatore statico.
+                    last_error = (
+                        f"Parametri non validi per {name}. "
+                        "Campo arguments, vincolo dello schema: type. Tipo atteso: object."
+                    )
                 elif error := next(validators[name].iter_errors(arguments), None):
                     last_error = schema_feedback(name, error)
                 else:
@@ -576,7 +591,7 @@ class Harness:
                 return Turn(reply)
         return Turn(last_error or "Limite di consultazioni raggiunto. Riformula la domanda.")
 
-    async def call_tool(self, name: str, arguments: dict) -> Result | None:
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Result | None:
         """Invoca un tool, con timeout e tracciamento dei soli parametri visibili.
 
         Parametri:

@@ -401,6 +401,41 @@ def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> Non
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("arguments", [None, [], {}])
+def test_invalid_arguments_allow_a_corrected_conversion(db_path: Path, arguments: object) -> None:
+    """Verifica il recupero da argomenti nulli, non a oggetto o incompleti.
+
+    Parametri:
+        db_path: database temporaneo del test.
+        arguments: valore invalido proposto dal modello per una conversione.
+    Esito:
+        Restituisce None; il modello riceve un errore e può proporre una chiamata
+        corretta. La conversione usa MCP reale senza modificare il saldo.
+    """
+
+    async def check() -> None:
+        """Controlla il feedback e la conversione dopo la correzione simulata."""
+        invalid = ModelReply(
+            calls=[{"function": {"name": "convert_currency", "arguments": arguments}}]
+        )
+        model = Scripted(
+            invalid,
+            proposal("convert_currency", {"amount": "100", "base": "EUR", "quote": "USD"}),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            result = await harness.run("100 euro in dollari?")
+            assert "100,00 EUR ≈ 110,00 USD" in result.text
+            feedback = model.messages[1][-1]
+            assert feedback["role"] == "tool"
+            if isinstance(arguments, dict):
+                assert "Parametri mancanti: amount, base, quote" in feedback["content"]
+            else:
+                assert "Tipo atteso: object" in feedback["content"]
+
+    asyncio.run(check())
+
+
 def test_sanitizes_sensitive_fields_in_logs() -> None:
     """Maschera IBAN e autorizzazione anche dentro le strutture dei messaggi.
 
