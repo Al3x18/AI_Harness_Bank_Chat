@@ -223,6 +223,38 @@ def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
 
 
 @pytest.mark.use_case("UC06")
+def test_mcp_rejection_remains_a_rejection_in_the_harness(db_path: Path) -> None:
+    """Distingue un rifiuto bancario da un esito di scrittura incerto.
+
+    Parametri:
+        db_path: database temporaneo della prova.
+    Esito:
+        Restituisce None; una firma errata deve produrre rejected con il messaggio
+        del server, senza registrazioni e senza avviare il recupero di una ricevuta.
+    """
+
+    async def check() -> None:
+        """Conferma una proposta con una chiave estranea e verifica il saldo."""
+        async with session(db_path) as client:
+            model = Scripted(proposal("preview_transfer", PROPOSAL))
+            harness = Harness(model, client, "chiave-errata", logging.getLogger("test"))
+            preview = await harness.run(REQUEST)
+            rejected = await harness.decide(preview.pending_reference, confirmed=True)
+            assert rejected.status == "rejected"
+            assert rejected.text == "Conferma non autorizzata."
+            with connect(db_path) as db:
+                assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
+                assert (
+                    db.execute("SELECT balance_cents FROM accounts WHERE id = 'AC001'").fetchone()[
+                        0
+                    ]
+                    == 125000
+                )
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC06")
 def test_lost_write_response_recovers_single_receipt(db_path: Path) -> None:
     """Simula la perdita del risultato dopo la registrazione del bonifico.
 

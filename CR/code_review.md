@@ -153,7 +153,7 @@ L’harness conserva le ultime due coppie domanda-risposta delle sole consultazi
 
 ### 4.4 `call_tool()`, decisione e recupero
 
-`call_tool()` passa nome e argomenti a `ClientSession.call_tool()` e legge `structuredContent`. Se MCP segnala `isError`, oppure se Pydantic rifiuta il risultato, restituisce `None`. Un `Result(ok=False, ...)` è una risposta MCP ricevuta e valida con un esito bancario negativo. Gli errori di trasporto, timeout e chiusura della connessione risalgono al chiamante. Durante una normale domanda `respond()` li traduce in un messaggio di indisponibilità.
+`call_tool()` passa nome e argomenti a `ClientSession.call_tool()` e legge `structuredContent`. Se MCP segnala `isError=true`, scarta il contenuto grezzo e restituisce `None`; lo stesso avviene se il risultato strutturato non è valido. Con `isError=false` legge invece `Result.ok` per distinguere successo e rifiuto bancario. Un `Result(ok=False, ...)` è una risposta MCP ricevuta e valida con un esito bancario negativo. Gli errori di trasporto, timeout e chiusura della connessione risalgono al chiamante. Durante una normale domanda `respond()` li traduce in un messaggio di indisponibilità.
 
 `decide(reference, confirmed=...)` riceve una decisione esplicita per un riferimento. Se la conferma riguarda `last_submitted`, passa a `recover_receipt()`. Negli altri casi richiede una corrispondenza con `pending_reference` e lo azzera prima di procedere. Con `confirmed=False` ritorna `cancelled` senza chiamare il tool di scrittura. Con `confirmed=True` salva `last_submitted`, genera un codice HMAC-SHA256 sul riferimento con la chiave di sessione e chiama `execute_transfer`. Il modello resta fuori da questa fase. Un rifiuto bancario riconosciuto produce `rejected`.
 
@@ -162,7 +162,7 @@ Se il risultato della scrittura non è leggibile o il trasporto si interrompe, `
 <a id="mcp"></a>
 ## 5. Server FastMCP e catalogo
 
-`mcp_server.main()` legge `--db`, `--customer` e la chiave dalla variabile d’ambiente. Poi esegue `build_server(...).run(transport="stdio")`. `build_server()` crea `FastMCP("Banca Demo")`, un `Banking` legato al profilo e una variabile `pending` che appartiene a quel processo. `@server.tool()` registra le funzioni interne. Le annotazioni definiscono lo schema degli argomenti e il tipo di risultato. `Currency` accetta tre lettere, `Amount` è una stringa fino a 16 caratteri e `Reference` accetta 32 cifre esadecimali minuscole. Le regole bancarie più specifiche vengono applicate dopo questi vincoli d’ingresso.
+`mcp_server.main()` legge `--db`, `--customer` e la chiave dalla variabile d’ambiente. Poi esegue `build_server(...).run(transport="stdio")`. `build_server()` crea `FastMCP("Demo Home Banking ChatBot")`, un `Banking` legato al profilo e una variabile `pending` che appartiene a quel processo. `@server.tool()` registra le funzioni interne. Le annotazioni definiscono lo schema degli argomenti e il tipo di risultato. `Currency` accetta tre lettere, `Amount` è una stringa fino a 16 caratteri e `Reference` accetta 32 cifre esadecimali minuscole. Le regole bancarie più specifiche vengono applicate dopo questi vincoli d’ingresso.
 
 | Tool MCP | Input principale | Azione e risultato |
 | --- | --- | --- |
@@ -177,6 +177,8 @@ Se il risultato della scrittura non è leggibile o il trasporto si interrompe, `
 | `convert_currency` | `amount`, `base`, `quote` | Calcola la conversione usando il tasso conservato. |
 | `preview_transfer` | `iban` fino a 64 caratteri prima della normalizzazione, `beneficiary` fino a 80, `amount` | Legge conto, commissione e saldo. Sostituisce la proposta in memoria e restituisce riepilogo, scadenza e riferimento casuale. |
 | `execute_transfer` | `reference` e `authorization` | Valida la conferma e chiama la transazione bancaria con i dati già conservati. Restituisce una ricevuta o un esito di rifiuto. |
+
+Il server usa FastMCP direttamente, senza una sottoclasse per adattare il protocollo. Un errore bancario intercettato dal tool produce `Result(ok=False, ...)` con `isError=false`: la funzione è terminata normalmente e lo SDK non interpreta il campo applicativo `ok`. L’harness legge quel campo e conserva messaggi di rifiuto e `rate_unavailable`. Gli errori SDK con `isError=true` seguono invece la gestione dei tentativi limitati senza ripubblicarne il testo grezzo, che può includere input. Questa distinzione è parte del contratto della demo e deve essere conosciuta da altri client MCP. I tool pubblicano annotazioni sugli effetti: le consultazioni sono di sola lettura, l’anteprima sostituisce lo stato in memoria e la registrazione è idempotente per riferimento.
 
 Il tipo `Result` è la struttura comune del server. Contiene `ok` e `message`. I campi opzionali `reference`, `profile`, `transfer`, `beneficiaries` e `receipt` trasportano i dati strutturati. `reply()` esegue un’operazione bancaria, converte un `BankError` in un messaggio applicativo e traduce `sqlite3.Error` in un messaggio generico. Per una `TransferReceipt` fornisce sia il testo sia l’oggetto. `get_profile`, `list_beneficiaries` e `preview_transfer` costruiscono direttamente il loro `Result`. Per un errore SQLite in rubrica, il tool suggerisce il comando `bank-chat-seed --upgrade`.
 

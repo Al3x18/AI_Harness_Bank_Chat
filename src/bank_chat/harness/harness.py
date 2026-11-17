@@ -267,8 +267,7 @@ def schema_feedback(name: str, error: SchemaError) -> str:
     """
     field = ".".join(map(str, error.absolute_path)) or "arguments"
     message = (
-        f"Parametri non validi per {name}. "
-        f"Campo {field}, vincolo dello schema: {error.validator}."
+        f"Parametri non validi per {name}. Campo {field}, vincolo dello schema: {error.validator}."
     )
     if error.validator == "type":
         message += f" Tipo atteso: {error.validator_value}."
@@ -535,8 +534,10 @@ class Harness:
                             return receipt_turn(result, result.receipt.reference)
                         results.append(result.message)
                         # Una quotazione assente lascia utile la domanda per il turno successivo.
-                        remember = remember and name in HISTORY_TOOLS and (
-                            result.ok or result.error_code == "rate_unavailable"
+                        remember = (
+                            remember
+                            and name in HISTORY_TOOLS
+                            and (result.ok or result.error_code == "rate_unavailable")
                         )
                         if result.error_code == "rate_unavailable" and isinstance(arguments, dict):
                             # Conserva i parametri effettivi del tentativo per il prossimo turno.
@@ -593,9 +594,14 @@ class Harness:
         self.log.info("Tool | %s | %s", name, logged(visible))
         async with asyncio.timeout(TOOL_TIMEOUT):
             raw = await self.mcp.call_tool(name, arguments)
+        # isError segnala un errore di esecuzione gestito dallo SDK (per esempio
+        # parametri non validi). Non riportiamo il testo grezzo, che può includere input.
         if raw.isError:
             self.log.warning("Errore tool | %s | parametri o esecuzione non validi", name)
             return None
+        # Un BankError intercettato dal tool produce invece Result(ok=False, ...):
+        # la funzione termina normalmente e FastMCP restituisce isError=False.
+        # Il rifiuto bancario si riconosce dal nostro campo ok, non dal flag MCP.
         try:
             result = Result.model_validate(raw.structuredContent)
         except ValidationError:

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from bank_chat.backend.banking import (
@@ -74,6 +75,9 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     # Il decoratore rende quindi la funzione disponibile via MCP.
     # È l’harness a decidere quando chiamarla e quali strumenti far vedere al modello.
     mcp_server = FastMCP("Demo Home Banking ChatBot", log_level="WARNING")
+    read_only = ToolAnnotations(
+        readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+    )
 
     banking = Banking(path, customer_id)
     pending: Transfer | None = None
@@ -100,7 +104,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=True, message=result.text(), receipt=result)
         return Result(ok=True, message=result)
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_profile() -> Result:
         """Fornisce nome e conto mascherato del cliente corrente."""
         # Ingresso: nessun parametro; usa il cliente fissato in build_server().
@@ -114,7 +118,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
         return Result(ok=True, message=profile.name, profile=profile)
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_balance() -> Result:
         """Restituisce il saldo del cliente della sessione."""
         # Ingresso: nessun parametro; legge il solo conto della sessione.
@@ -122,7 +126,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non modifica il saldo e non permette di scegliere un altro cliente.
         return reply(banking.balance)
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_account_iban() -> Result:
         """Legge l’IBAN del proprio conto. Usalo per richieste come «Sai dirmi il mio IBAN?»."""
         # Ingresso: nessun parametro; il conto è determinato dal cliente della sessione.
@@ -130,7 +134,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # È una lettura: nessun IBAN viene generato o inventato dal modello.
         return reply(banking.account_iban)
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def list_beneficiaries() -> Result:
         """Elenca i nomi e gli IBAN nella rubrica del cliente della sessione."""
         # Ingresso: nessun parametro; la rubrica è filtrata per il cliente corrente.
@@ -149,7 +153,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         lines = ["La tua rubrica"] + [f"{contact.name} · {contact.iban}" for contact in contacts]
         return Result(ok=True, message="\n".join(lines), beneficiaries=contacts)
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def list_movements(
         limit: Annotated[int, Field(ge=1, le=20)] = 5, reference: Reference | None = None
     ) -> Result:
@@ -161,7 +165,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non registra movimenti; errori di dominio e database passano attraverso reply().
         return reply(lambda: banking.movements(limit, reference))
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_atm_fees(network: Literal["own", "other"] | None = None) -> Result:
         """Cerca commissioni di prelievo. own è ATM della banca, other di altre banche."""
         # Parametri:
@@ -170,7 +174,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Consulta le condizioni; non esegue un prelievo e non addebita commissioni.
         return reply(lambda: banking.atm_fees(network))
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_bank_info(topic: Literal["assistenza", "orari"]) -> Result:
         """Consulta i canali di assistenza oppure gli orari degli sportelli."""
         # Parametri:
@@ -179,7 +183,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Legge il catalogo della banca senza modificare dati.
         return reply(lambda: banking.info(topic))
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def get_exchange_rate(base: Currency = "EUR", quote: Currency = "USD") -> Result:
         """Mostra quante unità di quote equivalgono a una unità di base."""
         # Parametri:
@@ -189,7 +193,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Non aggiorna le quotazioni e non effettua cambi sul conto.
         return reply(lambda: banking.exchange(base, quote))
 
-    @mcp_server.tool()
+    @mcp_server.tool(annotations=read_only)
     def convert_currency(amount: Amount, base: Currency, quote: Currency) -> Result:
         """Converte amount espresso nella valuta base verso la valuta quote."""
         # Parametri:
@@ -200,7 +204,11 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Il servizio usa Decimal; i saldi non cambiano.
         return reply(lambda: banking.exchange(base, quote, amount))
 
-    @mcp_server.tool()
+    @mcp_server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+        )
+    )
     def preview_transfer(
         iban: Annotated[str, Field(max_length=64)],
         beneficiary: Annotated[str, Field(max_length=80)],
@@ -229,7 +237,11 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             transfer=pending.details(),
         )
 
-    @mcp_server.tool()
+    @mcp_server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+        )
+    )
     def execute_transfer(reference: Reference, authorization: str) -> Result:
         """Registra la proposta con l’autorizzazione della conferma esplicita."""
         # Parametri:

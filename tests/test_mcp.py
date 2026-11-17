@@ -50,6 +50,13 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             catalog = (await base.list_tools()).tools
             assert len(catalog) == 11
             assert all(item.outputSchema is not None for item in catalog)
+            for item in catalog:
+                hints = item.annotations
+                assert hints is not None and hints.openWorldHint is False
+                changes_state = item.name in {"preview_transfer", "execute_transfer"}
+                assert hints.readOnlyHint is (not changes_state)
+                assert hints.destructiveHint is changes_state
+                assert hints.idempotentHint is (item.name != "preview_transfer")
             balance_tool = next(item for item in catalog if item.name == "get_balance")
             assert not balance_tool.inputSchema["properties"]
             invented = await plus.call_tool("non_esiste", {})
@@ -87,6 +94,7 @@ def test_fees_calculation_and_catalogue(db_path: Path) -> None:
             ]:
                 result = await client.call_tool(tool, params)
                 assert text in result.structuredContent["message"]
+                assert not result.isError
             invalid = await client.call_tool("list_movements", {"limit": 100})
             assert invalid.isError
 
@@ -127,6 +135,7 @@ def test_transfer_requires_correct_key_and_profile(db_path: Path) -> None:
                 "execute_transfer", {"reference": reference, "authorization": "errata"}
             )
             assert not bad.structuredContent["ok"]
+            assert not bad.isError
             parameters = {"reference": reference, "authorization": signature}
             foreign = await plus.call_tool("execute_transfer", parameters)
             assert not foreign.structuredContent["ok"]
@@ -134,9 +143,45 @@ def test_transfer_requires_correct_key_and_profile(db_path: Path) -> None:
             repeat = await base.call_tool("execute_transfer", parameters)
             assert first.structuredContent == repeat.structuredContent
             assert first.structuredContent["ok"]
+            assert not first.isError and not repeat.isError
             hidden = await plus.call_tool("list_movements", {"reference": reference})
             assert not hidden.structuredContent["ok"]
             after = await base.call_tool("get_balance", {})
             assert "1199,00 EUR" in after.structuredContent["message"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("preview_transfer", {"iban": DEMO_IBAN, "beneficiary": "Riservato" * 10, "amount": "10"}),
+        ("preview_transfer", {"iban": "Riservato" * 10, "beneficiary": "Mario", "amount": "10"}),
+        ("execute_transfer", {"reference": "Riservato", "authorization": "FirmaRiservata"}),
+        ("list_movements", {"limit": "Riservato"}),
+    ],
+)
+def test_invalid_mcp_parameters_do_not_change_balance(
+    db_path: Path, tool: str, arguments: dict
+) -> None:
+    """Verifica che FastMCP rifiuti i parametri invalidi senza effetti sul saldo.
+
+    Parametri:
+        db_path: database temporaneo della prova.
+        tool: strumento da invocare con parametri invalidi.
+        arguments: dati sintetici che violano i vincoli dello strumento.
+    Esito:
+        Restituisce None; verifica il flag di errore MCP e il saldo invariato.
+        Nessuna chiamata invalida deve modificare il saldo del database temporaneo.
+    """
+
+    async def check() -> None:
+        """Invoca il tool e confronta il saldo prima e dopo il rifiuto."""
+        async with session(db_path) as client:
+            before = await client.call_tool("get_balance", {})
+            result = await client.call_tool(tool, arguments)
+            assert result.isError
+            after = await client.call_tool("get_balance", {})
+            assert before.structuredContent == after.structuredContent
 
     asyncio.run(check())
