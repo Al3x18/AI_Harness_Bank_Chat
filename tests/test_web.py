@@ -3,12 +3,15 @@
 from pathlib import Path
 
 import pytest
+from anyio import BrokenResourceError
 from conftest import DEMO_IBAN
 from fastapi.testclient import TestClient
 
 from bank_chat.api.app import create_app
 from bank_chat.backend.database.sqlite import connect
+from bank_chat.backend.mcp_server import Result
 from bank_chat.harness.ai_model import ModelReply
+from bank_chat.harness.harness import Harness
 from bank_chat.harness.session import OllamaModel
 
 
@@ -152,6 +155,58 @@ def test_web_transfer_cancel_and_confirm_twice(web_client: TestClient, db_path: 
     assert result.json()["status"] == "uncertain"
     assert result.json()["receipt"] is None
     assert "Mario Rossi" not in result.json()["text"]
+
+
+@pytest.mark.use_case("UC06")
+def test_repeated_confirmation_recovers_uncertain_decision(
+    web_client: TestClient, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dopo due risposte perse verifica il recupero della ricevuta anche al refresh.
+
+    Parametri:
+        web_client: client della chat con modello simulato e sessione MCP reale.
+        db_path: database temporaneo in cui contare i bonifici registrati.
+        monkeypatch: fixture che sostituisce call_tool per la durata della prova.
+    Esito:
+        Restituisce None. Verifica che la conferma ripetuta recuperi la ricevuta,
+        che il browser possa rileggerla e che il database contenga un solo bonifico.
+    """
+    headers = start_chat(web_client, "CL001")
+    question = {"text": f"Fai un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"}
+    preview = web_client.post("/api/messages", json=question, headers=headers).json()
+    decision = {"reference": preview["pending_reference"], "confirmed": True}
+    original = Harness.call_tool
+    calls: list[str] = []
+
+    async def interrupted(self: Harness, name: str, arguments: dict) -> Result | None:
+        """Inoltra la chiamata e perde le prime due risposte dopo la conferma.
+
+        Parametri:
+            self: harness della sessione web che invoca il metodo sostitutivo.
+            name: nome del tool da registrare nella lista calls e invocare.
+            arguments: parametri da inoltrare al metodo originale.
+        Restituisce:
+            Dalla terza chiamata, il Result o None restituito dal metodo originale.
+        Errori:
+            Solleva BrokenResourceError dopo le prime due invocazioni riuscite
+            per simulare la perdita del riscontro di scrittura e della prima lettura.
+        """
+        calls.append(name)
+        result = await original(self, name, arguments)
+        if len(calls) <= 2:
+            raise BrokenResourceError
+        return result
+
+    monkeypatch.setattr(Harness, "call_tool", interrupted)
+    endpoint = "/api/transfer/decision"
+    assert web_client.post(endpoint, json=decision, headers=headers).json()["status"] == "uncertain"
+    recovered = web_client.post(endpoint, json=decision, headers=headers).json()
+    assert recovered["status"] == "booked"
+    assert web_client.get("/api/session").json()["decision"] == recovered
+    assert web_client.post(endpoint, json=decision, headers=headers).json() == recovered
+    assert calls == ["execute_transfer", "list_movements", "list_movements"]
+    with connect(db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1
 
 
 def test_rejects_cross_site_requests(web_client: TestClient) -> None:

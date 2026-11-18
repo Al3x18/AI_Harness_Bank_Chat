@@ -176,7 +176,11 @@ def test_invalid_mcp_parameters_do_not_change_balance(
     """
 
     async def check() -> None:
-        """Invoca il tool e confronta il saldo prima e dopo il rifiuto."""
+        """Invoca il tool e confronta il saldo prima e dopo il rifiuto.
+
+        Usa tool, arguments e db_path del test esterno per inviare la proposta invalida.
+        Restituisce None dopo aver verificato il flag isError e confrontato i due saldi.
+        """
         async with session(db_path) as client:
             before = await client.call_tool("get_balance", {})
             result = await client.call_tool(tool, arguments)

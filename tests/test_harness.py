@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from anyio import BrokenResourceError
@@ -12,7 +13,7 @@ from ollama import AsyncClient, ChatResponse
 from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
 from bank_chat.backend.database.sqlite import connect
 from bank_chat.harness.ai_model import ModelReply, OllamaModel, load_settings
-from bank_chat.harness.harness import Harness, logged
+from bank_chat.harness.harness import Harness, logged, supplied_transfer_data
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
 PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}
@@ -185,10 +186,21 @@ def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
 
 @pytest.mark.use_case("UC04")
 def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
-    """Verifica la memoria del cambio con un database temporaneo e risposte simulate."""
+    """Verifica la memoria del cambio con un database temporaneo e risposte simulate.
+
+    Parametri:
+        db_path: database di prova con il cambio EUR/USD e senza una quotazione EUR/GBP.
+    Esito:
+        Restituisce None. Le asserzioni verificano che il seguito conservi l’importo
+        della conversione precedente, anche quando mancava la quotazione.
+    """
 
     async def check() -> None:
-        """Verifica il contesto inviato al modello e il risultato calcolato da MCP."""
+        """Verifica il contesto inviato al modello e il risultato calcolato da MCP.
+
+        Usa db_path del test esterno per aprire la sessione MCP. Restituisce None
+        dopo aver verificato il contesto, la conversione e l’esclusione dell’importo invalido.
+        """
         model = Scripted(
             proposal("get_balance", {}),
             proposal("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "100"}),
@@ -234,7 +246,11 @@ def test_mcp_rejection_remains_a_rejection_in_the_harness(db_path: Path) -> None
     """
 
     async def check() -> None:
-        """Conferma una proposta con una chiave estranea e verifica il saldo."""
+        """Conferma una proposta con una chiave estranea e verifica il saldo.
+
+        Usa db_path del test esterno per confrontare due conferme dello stesso riferimento.
+        Restituisce None dopo aver verificato il rifiuto ripetuto e l’assenza di addebiti.
+        """
         async with session(db_path) as client:
             model = Scripted(proposal("preview_transfer", PROPOSAL))
             harness = Harness(model, client, "chiave-errata", logging.getLogger("test"))
@@ -242,6 +258,7 @@ def test_mcp_rejection_remains_a_rejection_in_the_harness(db_path: Path) -> None
             rejected = await harness.decide(preview.pending_reference, confirmed=True)
             assert rejected.status == "rejected"
             assert rejected.text == "Conferma non autorizzata."
+            assert await harness.decide(preview.pending_reference, confirmed=True) == rejected
             with connect(db_path) as db:
                 assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
                 assert (
@@ -332,6 +349,62 @@ def test_unavailable_tool_returns_to_model_within_bounds(db_path: Path) -> None:
     asyncio.run(check())
 
 
+@pytest.mark.use_case("UC02")
+def test_multiple_calls_are_retried_before_execution(db_path: Path) -> None:
+    """Con MCP sul database temporaneo verifica che solo la proposta corretta venga eseguita.
+
+    Parametri:
+        db_path: percorso del database sintetico usato dal server MCP.
+    Esito:
+        Restituisce None. Verifica il feedback al modello e che la sola chiamata
+        eseguita sia la lettura del saldo proposta nel tentativo successivo.
+    """
+
+    async def check() -> None:
+        """Conta le chiamate MCP mentre il modello corregge una proposta multipla.
+
+        Usa db_path del test esterno e registra le invocazioni sul client della prova.
+        Restituisce None dopo il controllo sul numero e sugli argomenti delle chiamate.
+        """
+        balance = proposal("get_balance", {})
+        invalid = proposal("list_movements", {"limit": 30})
+        model = Scripted(ModelReply(calls=balance.calls + invalid.calls), balance)
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            client.call_tool = AsyncMock(wraps=client.call_tool)
+            assert "1250,00 EUR" in (await harness.run("Quanto ho sul conto?")).text
+            client.call_tool.assert_awaited_once_with("get_balance", {})
+            assert "exactly one tool" in model.messages[1][-1]["content"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC05")
+@pytest.mark.parametrize(
+    ("text", "amount", "valid"),
+    [
+        ("25.", "25", True),
+        ("25,50.", "25.50", True),
+        ("25.50, grazie", "25.50", True),
+        ("25 oppure 30.", "25", False),
+        ("25,50", "25", False),
+        ("25.50.75", "25.50", False),
+        ("-25.", "25", False),
+    ],
+)
+def test_transfer_amount_punctuation(text: str, amount: str, valid: bool) -> None:
+    """Confronta il numero nel testo con l’importo proposto e verifica l’esito atteso.
+
+    Parametri:
+        text: frammento della richiesta con importo e punteggiatura da verificare.
+        amount: importo proposto dal modello come stringa decimale.
+        valid: valore booleano atteso dal controllo.
+    Esito:
+        Restituisce None. L’asserzione fallisce se il riscontro differisce da valid.
+    """
+    assert supplied_transfer_data(f"Paga Mario Rossi {text}", "Mario Rossi", amount) is valid
+
+
 @pytest.mark.use_case("UC03")
 def test_atm_fees_cover_both_networks_without_preference(db_path: Path) -> None:
     """Usa la rete indicata dal cliente e include entrambe in una domanda generica.
@@ -414,7 +487,11 @@ def test_invalid_arguments_allow_a_corrected_conversion(db_path: Path, arguments
     """
 
     async def check() -> None:
-        """Controlla il feedback e la conversione dopo la correzione simulata."""
+        """Controlla il feedback e la conversione dopo la correzione simulata.
+
+        Usa arguments e db_path del test esterno per proporre prima i parametri errati
+        e poi quelli corretti. Restituisce None dopo aver verificato importo e feedback.
+        """
         invalid = ModelReply(
             calls=[{"function": {"name": "convert_currency", "arguments": arguments}}]
         )

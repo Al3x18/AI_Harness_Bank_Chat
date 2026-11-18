@@ -66,7 +66,7 @@ IBAN = re.compile(
     re.I,
 )
 PARTIAL_IBAN = re.compile(r"\bIT[ \t]*[0-9][A-Z0-9 \t]*", re.I)
-AMOUNT = re.compile(r"(?<![\w.,+-])[0-9]+(?:[.,][0-9]+)?(?![\w.,])")
+AMOUNT = re.compile(r"(?<![\w.,+-])[0-9]+(?:[.,][0-9]+)?(?!\w|[.,][\d.,])")
 TRANSFER_LOG = re.compile(r"\b(?:bonific\w*|trasfer\w*|manda\w*|invi\w*|transfer|send)\b", re.I)
 BENEFICIARY = re.compile(r"(?im)(^Beneficiario: *).*?(?= *\||$)")
 MISSING_CONTACT_NAME = re.compile(r"(?m)^(Non ho trovato «)[^»\n]+(» nella tua rubrica\.)")
@@ -285,6 +285,30 @@ def schema_feedback(name: str, error: SchemaError) -> str:
     return message
 
 
+def proposal_error(
+    name: object, arguments: object, validators: dict[str, Draft202012Validator]
+) -> str | None:
+    """Verifica nome e argomenti rispetto al catalogo del turno.
+
+    Parametri:
+        name: nome dello strumento proposto dal modello, ancora da verificare.
+        arguments: parametri proposti, da verificare come oggetto JSON.
+        validators: validatori degli strumenti ammessi nel turno, indicizzati per nome.
+    Restituisce:
+        None se la proposta è valida, altrimenti il messaggio per correggere il primo
+        errore rilevato. Il controllo avviene prima della chiamata allo strumento.
+    """
+    if not isinstance(name, str) or name not in validators:
+        return "Strumento indisponibile."
+    if not isinstance(arguments, dict):
+        return (
+            f"Parametri non validi per {name}. "
+            "Campo arguments, vincolo dello schema: type. Tipo atteso: object."
+        )
+    error = next(validators[name].iter_errors(arguments), None)
+    return schema_feedback(name, error) if error is not None else None
+
+
 class Harness:
     """Coordina un modello e il client MCP connesso al profilo della sessione."""
 
@@ -308,7 +332,7 @@ class Harness:
         self.log = logger
         self.history: list[dict[str, Any]] = []
         self.pending_reference: str | None = None
-        self.last_submitted: str | None = None
+        self.last_submission: tuple[str, Turn | None] | None = None
 
     async def profile(self) -> Profile:
         """Legge il profilo tramite MCP, fuori dalla conversazione e dai log.
@@ -471,8 +495,9 @@ class Harness:
         Restituisce:
             Turn con dati dei tool, chiarimento, proposta o errore conclusivo.
         Effetti:
-            Invia istruzioni, cronologia e domanda al modello; valida le chiamate,
-            ne esegue quelle ammesse e può restituire errori al modello per correggerle.
+            Invia istruzioni, cronologia e domanda al modello. Se riceve più proposte
+            nello stesso passaggio, chiede una correzione prima di eseguirne una.
+            Valida la singola proposta e comunica eventuali errori al modello.
             Rispetta MAX_STEPS e MAX_CALLS. Conserva al massimo due scambi delle
             consultazioni ammesse, escludendo richieste con IBAN riconoscibili.
             La scrittura del bonifico appartiene al percorso separato decide().
@@ -510,86 +535,85 @@ class Harness:
                 continue
 
             self.log.info("Proposte del modello | %s", logged(response.calls))
-            messages.append({"role": "assistant", "content": "", "tool_calls": response.calls})
-            results: list[str] = []
-            unavailable_rates: list[str] = []
-            remember = True
-            for call in response.calls:
-                attempts += 1
-                if attempts > MAX_CALLS:
-                    return Turn("Troppe richieste agli strumenti. Riformula la domanda.")
-                function = call.get("function")
-                name = function.get("name") if isinstance(function, dict) else None
-                arguments = function.get("arguments") if isinstance(function, dict) else None
-                if not isinstance(name, str) or name not in validators:
-                    last_error = "Strumento indisponibile."
-                elif not isinstance(arguments, dict):
-                    # Gli argomenti devono essere un oggetto JSON. Il controllo
-                    # esplicito rende il tipo noto anche all’analizzatore statico.
-                    last_error = (
-                        f"Parametri non validi per {name}. "
-                        "Campo arguments, vincolo dello schema: type. Tipo atteso: object."
-                    )
-                elif error := next(validators[name].iter_errors(arguments), None):
-                    last_error = schema_feedback(name, error)
-                else:
-                    if name == CLARIFY_TOOL:
-                        self.log.info("Richiesta di chiarimento | %s", arguments["reason"])
-                        return Turn(CLARIFICATIONS[arguments["reason"]])
-                    if name == PREVIEW_TOOL:
-                        if len(response.calls) > 1:
-                            return Turn(CLARIFICATIONS["ambiguous"])
-                        result = await self.preview_transfer(question, arguments)
-                    else:
-                        result = await self.call_tool(name, arguments)
-                    if result is not None:
-                        if result.reference:
-                            return preview_turn(result)
-                        if result.receipt:
-                            return receipt_turn(result, result.receipt.reference)
-                        results.append(result.message)
-                        # Una quotazione assente lascia utile la domanda per il turno successivo.
-                        remember = (
-                            remember
-                            and name in HISTORY_TOOLS
-                            and (result.ok or result.error_code == "rate_unavailable")
-                        )
-                        if result.error_code == "rate_unavailable" and isinstance(arguments, dict):
-                            # Conserva i parametri effettivi del tentativo per il prossimo turno.
-                            base, quote = arguments["base"], arguments["quote"]
-                            if name == "convert_currency":
-                                amount = arguments["amount"]
-                                unavailable_rates.append(
-                                    f"The customer asked to convert {amount} {base} to {quote}."
-                                )
-                            else:
-                                unavailable_rates.append(
-                                    f"The customer asked for the {base} to {quote} exchange rate."
-                                )
-                        continue
-                    last_error = "Lo strumento ha rifiutato i parametri."
-                self.log.warning("Proposta rifiutata | %s | %s", logged(name), last_error)
+            attempts += len(response.calls)
+            if attempts > MAX_CALLS:
+                return Turn("Troppe richieste agli strumenti. Riformula la domanda.")
+            if len(response.calls) > 1:
+                last_error = CLARIFICATIONS["ambiguous"]
                 messages.append(
                     {
-                        "role": "tool",
-                        "tool_name": name if isinstance(name, str) else "",
-                        "content": last_error,
+                        "role": "user",
+                        "content": "Propose exactly one tool. If the request needs several "
+                        "operations, use clarify_request with reason ambiguous.",
                     }
                 )
+                continue
 
-            if results:
-                reply = "\n\n".join(results)
-                if remember and not PARTIAL_IBAN.search(question):
-                    context_reply = reply
-                    if unavailable_rates:
-                        context_reply = "\n".join([*unavailable_rates, reply])
-                    self.history = [
-                        *self.history,
-                        {"role": "user", "content": question},
-                        {"role": "assistant", "content": context_reply},
-                    ][-4:]
-                return Turn(reply)
+            messages.append({"role": "assistant", "content": "", "tool_calls": response.calls})
+            function = response.calls[0].get("function")
+            name = function.get("name") if isinstance(function, dict) else None
+            arguments = function.get("arguments") if isinstance(function, dict) else None
+            error = proposal_error(name, arguments, validators)
+            if error is None:
+                if name == CLARIFY_TOOL:
+                    self.log.info("Richiesta di chiarimento | %s", arguments["reason"])
+                    return Turn(CLARIFICATIONS[arguments["reason"]])
+                if name == PREVIEW_TOOL:
+                    result = await self.preview_transfer(question, arguments)
+                else:
+                    result = await self.call_tool(name, arguments)
+                if result is not None:
+                    if result.reference:
+                        return preview_turn(result)
+                    if result.receipt:
+                        return receipt_turn(result, result.receipt.reference)
+                    self.remember_read(question, name, arguments, result)
+                    return Turn(result.message)
+                error = "Lo strumento ha rifiutato i parametri."
+
+            last_error = error
+            self.log.warning("Proposta rifiutata | %s | %s", logged(name), last_error)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_name": name if isinstance(name, str) else "",
+                    "content": last_error,
+                }
+            )
         return Turn(last_error or "Limite di consultazioni raggiunto. Riformula la domanda.")
+
+    def remember_read(self, question: str, name: str, arguments: dict, result: Result) -> None:
+        """Conserva fino a due consultazioni ammesse, escludendo domande con IBAN.
+
+        Parametri:
+            question: domanda del cliente da associare alla risposta.
+            name: nome del tool eseguito, usato per selezionare le letture ammesse.
+            arguments: parametri validati del tool, inclusi importo e valute per una conversione.
+            result: esito MCP con il messaggio della lettura e l’eventuale codice di errore.
+        Restituisce:
+            None.
+        Effetti:
+            Aggiorna history con la domanda e la risposta. Se manca una quotazione,
+            conserva anche i parametri del cambio per interpretare la domanda successiva.
+            Esclude le altre letture fallite e le domande con IBAN riconoscibile.
+        """
+        if name not in HISTORY_TOOLS or PARTIAL_IBAN.search(question):
+            return
+        reply = result.message
+        if result.error_code == "rate_unavailable":
+            base, quote = arguments["base"], arguments["quote"]
+            if name == "convert_currency":
+                context = f"The customer asked to convert {arguments['amount']} {base} to {quote}."
+            else:
+                context = f"The customer asked for the {base} to {quote} exchange rate."
+            reply = f"{context}\n{reply}"
+        elif not result.ok:
+            return
+        self.history = [
+            *self.history,
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": reply},
+        ][-4:]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Result | None:
         """Invoca un tool, con timeout e tracciamento dei soli parametri visibili.
@@ -631,7 +655,7 @@ class Harness:
         return result
 
     async def decide(self, reference: str, *, confirmed: bool) -> Turn:
-        """Consuma la proposta corrente e inoltra la decisione raccolta dalla CLI.
+        """Consuma la proposta corrente e inoltra la decisione raccolta dalla CLI o dalla chat web.
 
         Parametri:
             reference: riferimento del riepilogo mostrato all’utente.
@@ -642,9 +666,13 @@ class Harness:
         Effetti:
             Consuma il riferimento in attesa; solo dopo una conferma valida firma
             la richiesta e chiama execute_transfer. Se manca il riscontro, cerca
-            la ricevuta. Una conferma ripetuta consulta l’esito senza reinviare la scrittura.
+            la ricevuta. Una conferma ripetuta restituisce l’esito definitivo memorizzato
+            oppure, se manca un riscontro, avvia una nuova lettura della ricevuta.
         """
-        if confirmed and reference == self.last_submitted:
+        if confirmed and self.last_submission and reference == self.last_submission[0]:
+            _, outcome = self.last_submission
+            if outcome is not None:
+                return outcome
             return await self.recover_receipt(reference)
         if reference != self.pending_reference:
             return Turn("Non c’è un riepilogo da confermare in questa sessione.", status="rejected")
@@ -652,7 +680,7 @@ class Harness:
         self.log.info("Conferma cliente | %s | %s", reference, "sì" if confirmed else "no")
         if not confirmed:
             return Turn("Bonifico annullato.", status="cancelled")
-        self.last_submitted = reference
+        self.last_submission = (reference, None)
         authorization = hmac.digest(self.confirmation_key.encode(), reference.encode(), "sha256")
         try:
             result = await self.call_tool(
@@ -663,7 +691,9 @@ class Harness:
                 },
             )
             if result is not None:
-                return receipt_turn(result, reference)
+                outcome = receipt_turn(result, reference)
+                self.last_submission = (reference, outcome)
+                return outcome
         except MCP_ERRORS:
             self.log.warning("Trasporto MCP | decisione senza riscontro | %s", reference)
         return await self.recover_receipt(reference)
@@ -678,12 +708,16 @@ class Harness:
             da usare per una verifica successiva.
         Effetti:
             Consulta list_movements sul conto corrente senza inviare nuovi bonifici.
-            Gestisce anche errori di trasporto durante la ricerca.
+            Se trova la ricevuta dell’ultima conferma ancora incerta, ne memorizza l’esito.
+            Un errore di trasporto lascia la verifica in sospeso.
         """
         try:
             result = await self.call_tool("list_movements", {"reference": reference})
             if result and result.ok:
-                return receipt_turn(result, reference)
+                outcome = receipt_turn(result, reference)
+                if self.last_submission == (reference, None):
+                    self.last_submission = (reference, outcome)
+                return outcome
         except MCP_ERRORS:
             self.log.warning("Ricevuta | servizio indisponibile | %s", reference)
         return Turn(

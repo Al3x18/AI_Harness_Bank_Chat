@@ -369,12 +369,19 @@ def create_app(
             Turn con annullamento, rifiuto, ricevuta o esito incerto.
         Effetti:
             Delega la decisione all’harness e aggiorna proposta e ultimo esito dell’API
-            solo quando il riferimento coincide con quello in attesa.
+            per il riferimento in attesa. Una conferma ripetuta può risolvere un esito incerto.
         """
         harness, _ = await session.ready
         result = await harness.decide(body.reference, confirmed=body.confirmed)
         if session.pending and session.pending.pending_reference == body.reference:
             session.pending = None
+            session.decision = result
+        elif (
+            session.decision
+            and session.decision.status == "uncertain"
+            and session.decision.receipt_reference == body.reference
+            and result.status == "booked"
+        ):
             session.decision = result
         return result
 
