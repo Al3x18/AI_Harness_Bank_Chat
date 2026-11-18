@@ -122,6 +122,7 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
             proposal("execute_transfer", {}),
             proposal("preview_transfer", PROPOSAL | {"amount": "50.00"}),
             proposal("clarify_request", {"reason": "ambiguous"}),
+            proposal("clarify_request", {"reason": "transfer_details"}),
         )
         async with session(db_path) as client:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
@@ -135,8 +136,12 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
             assert (
                 await harness.decide(preview.pending_reference, confirmed=True)
             ).status == "rejected"
-            assert "ambigua" in (await harness.run("In realtà volevo solo sapere come fare")).text
-            assert len(model.messages) == 5
+            unclear = await harness.run("In realtà volevo solo sapere come fare")
+            assert unclear.text == "Non ho capito a cosa ti riferisci. Puoi precisare?"
+            incomplete = await harness.run("Vorrei fare un bonifico, ma non ricordo l’IBAN")
+            assert "Indica l’importo in euro e il nome completo del beneficiario" in incomplete.text
+            assert incomplete.pending_reference is None
+            assert len(model.messages) == 6
             assert all(
                 "execute_transfer" not in {tool["function"]["name"] for tool in catalog}
                 for catalog in model.tools
@@ -729,7 +734,7 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
             multiple = await first.run(
                 "Fai un bonifico di 25 euro a Francesco Rossi o Giulia Bianchi"
             )
-            assert multiple.pending_reference is None and "ambigua" in multiple.text
+            assert multiple.pending_reference is None and "Puoi precisare?" in multiple.text
             preview = await first.run("Fai un bonifico di 25 euro a francesco rossi")
             assert preview.transfer is not None and preview.pending_reference
             assert preview.transfer.beneficiary == "Francesco Rossi"
