@@ -24,6 +24,8 @@ from bank_chat.backend.banking import (
     normalize_iban,
     valid_iban,
 )
+from bank_chat.backend.database.sqlite import StockSide
+from bank_chat.backend.investments import stock_quantity_micros
 from bank_chat.backend.mcp_server import Result
 from bank_chat.harness.ai_model import Model, ModelError
 
@@ -35,7 +37,12 @@ TOOL_TIMEOUT = 10
 WRITE_TOOL = "execute_transfer"
 PREVIEW_TOOL = "preview_transfer"
 STOCK_WRITE_TOOL = "execute_stock_order"
-STOCK_PREVIEWS = {"preview_stock_budget": "budget_eur", "preview_stock_quantity": "shares"}
+STOCK_PREVIEWS: dict[str, tuple[str, StockSide]] = {
+    "preview_stock_budget": ("budget_eur", "buy"),
+    "preview_stock_quantity": ("shares", "buy"),
+    "preview_stock_sale_amount": ("value_eur", "sell"),
+    "preview_stock_sale_quantity": ("shares", "sell"),
+}
 CONTACT_TOOL = "list_beneficiaries"
 CLARIFY_TOOL = "clarify_request"
 CHAT_TOOLS = {
@@ -48,6 +55,7 @@ CHAT_TOOLS = {
     "get_exchange_rate",
     "convert_currency",
     "list_stocks",
+    "list_stock_positions",
     PREVIEW_TOOL,
     *STOCK_PREVIEWS,
 }
@@ -80,23 +88,25 @@ STOCK_AMOUNT = re.compile(
     r"(?:\s*(?P<unit>€|eur(?:o)?\b|azion[ei]\b|shares?\b))?",
     re.I,
 )
+STOCK_BUY_WORD = re.compile(r"\b(?:compr(?:a|are|o|ami)|acquist(?:a|are|o|ami))\b", re.I)
+STOCK_SELL_WORD = re.compile(r"\b(?:vend(?:i|ere|o|ita|imi)|ced(?:i|ere|o))\b", re.I)
 TRANSFER_LOG = re.compile(r"\b(?:bonific\w*|trasfer\w*|manda\w*|invi\w*|transfer|send)\b", re.I)
 BENEFICIARY = re.compile(r"(?im)(^Beneficiario: *).*?(?= *\||$)")
 MISSING_CONTACT_NAME = re.compile(r"(?m)^(Non ho trovato «)[^»\n]+(» nella tua rubrica\.)")
 MOVEMENT_NAME = re.compile(r"(?m)(\| Bonifico (?:a|da) ).+?(?= \|)")
 CAPABILITIES = (
     "Posso consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
-    "assistenza, cambi e azioni disponibili. "
-    "Posso preparare bonifici e acquisti di azioni simulati."
+    "assistenza, cambi, listino e portafoglio azioni. "
+    "Posso preparare bonifici, acquisti e vendite di azioni simulati."
 )
 ASK_TRANSFER = (
     "Indica l’importo in euro e il nome completo del beneficiario. "
     "Per un contatto fuori rubrica, aggiungi anche l’IBAN italiano completo."
 )
-ASK_STOCK = "Indica il nome o il simbolo del titolo e quanto spendere in euro o quante azioni vuoi."
+ASK_STOCK = "Indica il titolo e l’importo in euro o il numero di azioni dell’ordine."
 STOCK_QUESTIONS = {
-    "stock_amount": "Quanto vuoi spendere in euro o quante azioni vuoi acquistare?",
-    "stock_name": "Quale titolo vuoi acquistare? Dimmi il nome o il simbolo.",
+    "stock_amount": "Quanto vuoi spendere o incassare in euro, oppure quante azioni vuoi indicare?",
+    "stock_name": "Quale titolo? Dimmi il nome o il simbolo.",
     "stock_details": ASK_STOCK,
 }
 CLARIFICATIONS = {
@@ -159,13 +169,18 @@ Prepare transfers only for explicit, unambiguous payment instructions in EUR.
 For negated, hypothetical, unclear or incomplete transfers, ask for clarification instead.
 Use the exact recipient, amount and IBAN in the current user message. Never invent them.
 Use list_stocks for the available demo stocks or their demo prices.
+Use list_stock_positions for what the customer already owns, e.g. "Mostrami le mie azioni".
 For advice on which stock to choose or for live prices, use clarify_request with out_of_scope.
 For a purchase specified as a number of shares use preview_stock_quantity.
 "Voglio acquistare 5 azioni Apple" means preview_stock_quantity with {"stock":"Apple","shares":5}.
 If the number has a € or euro unit, it is a budget even if the sentence mentions "azioni".
 "Voglio 100€ in azioni Apple" means preview_stock_budget with {"stock":"Apple","budget_eur":"100"}.
+"Voglio vendere 100€ di azioni UniCredit" means preview_stock_sale_amount with
+{"stock":"UniCredit","value_eur":"100"}.
+"Voglio vendere 4 azioni UniCredit" means preview_stock_sale_quantity with
+{"stock":"UniCredit","shares":4}. Use a string for a fractional sale quantity.
 Copy the requested stock name or ticker verbatim. Never substitute a name with its ticker.
-If the customer explicitly asks to buy stocks but a detail is missing, use clarify_request:
+If an explicit buy or sell request is missing a detail, use clarify_request:
 stock_name for a missing title, stock_amount for a missing euro budget or share count,
 stock_details if both are missing. Use ambiguous for a hypothetical or negated request.
 When the chat just asked for stock details, combine an answer with that unfinished order.
@@ -185,6 +200,7 @@ class Turn:
     status: Literal["reply", "cancelled", "booked", "rejected", "uncertain"] = "reply"
     receipt_reference: str | None = None
     receipt: TransferReceipt | None = None
+    stock_side: StockSide | None = None
 
 
 def redact(value: object) -> object:
@@ -298,12 +314,14 @@ def supplied_stock_data(question: str, stock: str, mode: str, amount: str) -> bo
         return False
     match = matches[0]
     unit = (match["unit"] or "").casefold()
-    if mode == "budget_eur":
+    if mode != "shares":
         if unit not in {"€", "eur", "euro"} and (not match["prefix"] or unit):
             return False
     elif match["prefix"] or unit not in {"azione", "azioni", "share", "shares"}:
         return False
     try:
+        if mode == "shares":
+            return stock_quantity_micros(match["amount"]) == stock_quantity_micros(amount)
         return decimal_amount(match["amount"]) == decimal_amount(amount)
     except BankError:
         return False
@@ -317,7 +335,12 @@ def preview_turn(result: Result) -> Turn:
     Restituisce:
         Turn con testo, riferimento da confermare e dettagli strutturati per i bonifici.
     """
-    return Turn(result.message, pending_reference=result.reference, transfer=result.transfer)
+    return Turn(
+        result.message,
+        pending_reference=result.reference,
+        transfer=result.transfer,
+        stock_side=result.stock_side,
+    )
 
 
 def schema_feedback(name: str, error: SchemaError) -> str:
@@ -483,7 +506,7 @@ class Harness:
             for name in STOCK_PREVIEWS:
                 if name not in functions:
                     continue
-                # Il modello può indicare l'intento di acquisto anche con dati parziali.
+                # Il modello può indicare l'intento dell'ordine anche con dati parziali.
                 # Il contratto MCP richiede entrambi i campi per creare il riepilogo.
                 preview = functions[name]
                 preview["parameters"]["required"] = []
@@ -568,7 +591,7 @@ class Harness:
         )
 
     def clarify(self, reason: str, question: str, draft: list[tuple[str, str]]) -> Turn:
-        """Restituisce il chiarimento e conserva i dati già dati per un acquisto incompleto.
+        """Restituisce il chiarimento e conserva i dati dichiarati per un ordine incompleto.
 
         Reason identifica la domanda da mostrare. Question e draft contengono le
         richieste del cliente per il turno corrente e i chiarimenti precedenti.
@@ -581,22 +604,34 @@ class Harness:
         return Turn(clarification)
 
     async def stock_feedback(
-        self, question: str, arguments: dict[str, Any], mode: str, draft: list[tuple[str, str]]
+        self,
+        question: str,
+        arguments: dict[str, Any],
+        mode: str,
+        side: StockSide,
+        draft: list[tuple[str, str]],
     ) -> str | None:
         """Verifica i dati proposti per un ordine diretto o per un seguito.
 
-        Question è il turno corrente. Arguments e mode provengono dal tool scelto.
+        Question è il turno corrente. Arguments, mode e side provengono dal tool scelto.
         Draft contiene soltanto le richieste del cliente per lo stesso ordine.
         Restituisce None per dati completi e riscontrabili, il motivo del chiarimento
         se manca un dato oppure mismatch se il modello deve correggere la proposta.
         Il listino MCP consente di riconoscere un titolo diverso nel turno corrente.
         """
+        # La scelta del tool spetta al modello. Qui si respingono le proposte
+        # che contraddicono un acquisto o una vendita esplicita nella richiesta.
+        contrary_side = STOCK_BUY_WORD if side == "sell" else STOCK_SELL_WORD
+        if contrary_side.search(question):
+            return "mismatch"
         stock, amount = arguments.get("stock", ""), str(arguments.get(mode, ""))
         if supplied_stock_data(question, stock, mode, amount):
             return None
         if PARTIAL_IBAN.search(question):
             return "mismatch"
         order_text = "\n".join([*(text for text, _ in draft), question])
+        if contrary_side.search(order_text):
+            return "mismatch"
         has_amount = STOCK_AMOUNT.search(order_text) is not None
         complete = supplied_stock_data(order_text, stock, mode, amount)
         if complete and mentions_name(question, stock):
@@ -708,12 +743,12 @@ class Harness:
                 name, arguments = proposal
                 if name == CLARIFY_TOOL:
                     return self.clarify(arguments["reason"], question, draft)
-                stock_mode = STOCK_PREVIEWS.get(name)
+                stock_order = STOCK_PREVIEWS.get(name)
                 # Il modello ha già scelto il tool. Verificare anche l'unità evita
                 # che un budget in euro diventi per errore un numero di azioni.
                 feedback = (
-                    await self.stock_feedback(question, arguments, stock_mode, draft)
-                    if stock_mode
+                    await self.stock_feedback(question, arguments, *stock_order, draft)
+                    if stock_order
                     else None
                 )
                 if feedback is not None and feedback in STOCK_QUESTIONS:
@@ -727,8 +762,8 @@ class Harness:
                                 "role": "tool",
                                 "tool_name": name,
                                 "content": "The proposed stock order mismatched the request. "
-                                "Quoted EUR amounts are budgets. Only counts of shares are "
-                                "quantities. Use only data stated for this order.",
+                                "Match the buy or sell direction and use the explicit euro "
+                                "amount or share count stated for this order.",
                             },
                             {
                                 "role": "user",
@@ -864,8 +899,11 @@ class Harness:
         self.pending = None
         self.log.info("Conferma cliente | %s | %s", reference, "sì" if confirmed else "no")
         if not confirmed:
+            cancelled = (
+                "Vendita annullata." if pending.stock_side == "sell" else "Acquisto annullato."
+            )
             return Turn(
-                "Bonifico annullato." if pending.transfer else "Acquisto annullato.",
+                "Bonifico annullato." if pending.transfer else cancelled,
                 status="cancelled",
             )
         self.last_submission = (reference, None)
@@ -889,7 +927,7 @@ class Harness:
         return await self.recover_receipt(reference)
 
     async def recover_receipt(self, reference: str) -> Turn:
-        """Cerca l’addebito registrato senza reinviare l'operazione.
+        """Cerca l'operazione registrata senza reinviarla.
 
         Parametri:
             reference: riferimento dell’operazione di cui non si conosce l’esito.

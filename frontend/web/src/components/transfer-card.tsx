@@ -9,7 +9,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import type { Transfer, TransferReceipt } from "@/lib/chat-api"
+import type { StockSide, Transfer, TransferReceipt } from "@/lib/chat-api"
 
 const money = new Intl.NumberFormat("it-IT", {
   style: "currency",
@@ -40,11 +40,18 @@ function DecisionButtons({ busy, onDecision, label }: DecisionProps & { label: s
   )
 }
 
-export function StockOrderCard({ summary, ...decision }: { summary: string } & DecisionProps) {
+export function StockOrderCard({
+  summary,
+  side,
+  ...decision
+}: { summary: string; side: StockSide | null } & DecisionProps) {
   return (
     <Card className="transfer-card">
       <CardContent className="chat-text">{summary}</CardContent>
-      <DecisionButtons {...decision} label="Conferma acquisto" />
+      <DecisionButtons
+        {...decision}
+        label={side === "sell" ? "Conferma vendita" : "Conferma acquisto"}
+      />
     </Card>
   )
 }

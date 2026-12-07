@@ -12,8 +12,8 @@ from bank_chat.harness.session import DEMO_PROFILES, open_session
 
 HELP = (
     "Puoi consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
-    "assistenza, cambi e azioni disponibili.\n"
-    "Puoi preparare e confermare bonifici e acquisti di azioni simulati.\n"
+    "assistenza, cambi, listino e portafoglio azioni.\n"
+    "Puoi preparare e confermare bonifici, acquisti e vendite di azioni simulati.\n"
     "Comandi: /aiuto, /ricevuta <riferimento>, /esci."
 )
 
@@ -56,8 +56,13 @@ async def conversation(harness: Harness) -> None:
                 print(f"Assistente > {result.text}\n")
                 if result.pending_reference:
                     try:
-                        operation = "il bonifico" if result.transfer else "l’acquisto"
-                        answer = input(f"Confermi {operation} simulato? [s/N] > ")
+                        if result.transfer:
+                            operation = "il bonifico simulato"
+                        elif result.stock_side == "sell":
+                            operation = "la vendita simulata"
+                        else:
+                            operation = "l’acquisto simulato"
+                        answer = input(f"Confermi {operation}? [s/N] > ")
                     except (EOFError, KeyboardInterrupt):
                         await harness.decide(result.pending_reference, confirmed=False)
                         raise

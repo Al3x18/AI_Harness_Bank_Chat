@@ -1,5 +1,6 @@
-"""Listino sintetico e acquisti simulati addebitati sul conto della sessione."""
+"""Listino sintetico, posizioni e ordini simulati del conto della sessione."""
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from pydantic import BaseModel
 
 from bank_chat.backend.banking import BankError, Banking, decimal_amount, money
 from bank_chat.backend.database import sqlite
+from bank_chat.backend.database.sqlite import StockSide
 
 StockOrderMode = Literal["budget_eur", "shares"]
 SHARE_SCALE = 1_000_000
@@ -38,6 +40,29 @@ def shares_label(quantity_micros: int) -> str:
     return format((Decimal(quantity_micros) / SHARE_SCALE).normalize(), "f").replace(".", ",")
 
 
+def stock_quantity_micros(value: str) -> int:
+    """Converte un numero di azioni positivo in milionesimi senza perdita di precisione.
+
+    Value accetta virgola o punto e fino a sei decimali. Solleva BankError per
+    formato, precisione o quantità non validi.
+    """
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,6})?", value):
+        raise BankError("Indica un numero positivo di azioni con al massimo sei decimali.")
+    quantity = int(Decimal(value.replace(",", ".")) * SHARE_SCALE)
+    if quantity <= 0:
+        raise BankError("Il numero di azioni deve essere positivo.")
+    return quantity
+
+
+def stock_value_cents(quantity_micros: int, price_cents: int) -> int:
+    """Calcola il controvalore in centesimi da quantità in milionesimi e prezzo unitario.
+
+    Il prodotto è in milionesimi di centesimo. Da mezzo centesimo si arrotonda in alto.
+    """
+    return (quantity_micros * price_cents + SHARE_SCALE // 2) // SHARE_SCALE
+
+
 @dataclass(frozen=True)
 class StockOrder:
     """Quantità, quotazione e totale immutabili del riepilogo da confermare."""
@@ -51,14 +76,20 @@ class StockOrder:
     total_cents: int
     quoted_on: str
     expires_at: datetime
+    side: StockSide = "buy"
 
     def summary(self) -> str:
-        """Restituisce conto, titolo, quantità, prezzo e addebito della proposta in memoria."""
+        """Mostra conto, titolo, quantità, prezzo e addebito o accredito da confermare."""
+        action, cash_flow = (
+            ("vendita simulata", "accreditare")
+            if self.side == "sell"
+            else ("acquisto simulato", "addebitare")
+        )
         return (
-            f"Riepilogo acquisto simulato · Conto •••{self.account_id[-3:]}\n"
+            f"Riepilogo {action} · Conto •••{self.account_id[-3:]}\n"
             f"{self.name} ({self.symbol}) · {shares_label(self.quantity_micros)} azioni\n"
             f"Prezzo per azione: {money(self.price_cents)} (sintetico, {self.quoted_on})\n"
-            f"Totale da addebitare: {money(self.total_cents)} · Commissioni: 0,00 EUR\n"
+            f"Totale da {cash_flow}: {money(self.total_cents)} · Commissioni: 0,00 EUR\n"
             "Il riepilogo è valido per tre minuti."
         )
 
@@ -78,12 +109,17 @@ def stock_receipt_from_row(row: sqlite3.Row) -> StockReceipt:
     della lettura. Il prezzo e il totale provengono dall'ordine registrato.
     """
     reference = row["reference"]
+    action, cash_flow = (
+        ("Vendita simulata registrata", "Accredito")
+        if row["amount_cents"] > 0
+        else ("Acquisto simulato registrato", "Addebito")
+    )
     return StockReceipt(
         reference,
-        f"Acquisto simulato registrato. Riferimento: {reference}\n"
+        f"{action}. Riferimento: {reference}\n"
         f"{row['name']} ({row['symbol']}) · {shares_label(row['quantity_micros'])} azioni\n"
         f"Prezzo per azione: {money(row['price_cents'])}\n"
-        f"Addebito totale: {money(row['total_cents'])}\n"
+        f"{cash_flow} totale: {money(row['total_cents'])}\n"
         f"Saldo disponibile: {money(row['balance_cents'])}",
     )
 
@@ -107,42 +143,87 @@ class Investments:
                 raise BankError("Catalogo azioni non disponibile. Esegui bank-chat-seed --upgrade.")
             return [StockQuote.model_validate(dict(row)) for row in sqlite.stocks(connection)]
 
-    def preview(self, reference: str, stock: str, mode: StockOrderMode, amount: str) -> StockOrder:
+    def portfolio(self) -> str:
+        """Mostra quantità e controvalore sintetico delle azioni del conto della sessione.
+
+        Deriva le posizioni dai soli ordini registrati del cliente. Restituisce
+        il riepilogo testuale, anche per un portafoglio vuoto. Solleva BankError
+        se il conto o il registro degli ordini non è disponibile.
+        """
+        with sqlite.connect(self.banking.path) as connection:
+            account = self.banking.account(connection)
+            if not sqlite.stock_catalog_exists(connection):
+                raise BankError("Portafoglio non disponibile. Esegui bank-chat-seed --upgrade.")
+            positions = sqlite.stock_positions(connection, account["id"])
+        if not positions:
+            return "Nel tuo portafoglio non ci sono azioni."
+        lines = ["Azioni che possiedi · Valori simulati al prezzo del listino"]
+        lines.extend(
+            f"{row['name']} ({row['symbol']}) · {shares_label(row['owned_micros'])} azioni"
+            f" · Valore: {money(stock_value_cents(row['owned_micros'], row['price_cents']))}"
+            for row in positions
+        )
+        return "\n".join(lines)
+
+    def preview(
+        self,
+        reference: str,
+        stock: str,
+        mode: StockOrderMode,
+        amount: str,
+        *,
+        side: StockSide = "buy",
+    ) -> StockOrder:
         """Calcola un riepilogo senza scritture, valido per tre minuti.
 
         Il server genera reference. Stock è il nome o il simbolo del titolo.
-        Amount è un valore numerico come testo. Mode indica se il valore è
-        un budget in EUR o un numero intero di azioni.
+        Amount è un valore numerico come testo. Mode distingue controvalore in
+        EUR e numero di azioni. Side indica acquisto o vendita.
 
         Restituisce uno StockOrder per il conto della sessione. BankError
-        segnala dati non validi, titolo o catalogo assente o saldo insufficiente.
-        Il saldo viene letto per il preventivo e ricontrollato alla conferma.
+        segnala dati non validi, titolo o catalogo assente oppure fondi o titoli
+        insufficienti. Il preventivo non riserva fondi o azioni.
         """
-        requested = decimal_amount(amount)
         with sqlite.connect(self.banking.path) as connection:
             if not sqlite.stock_catalog_exists(connection):
                 raise BankError("Catalogo azioni non disponibile. Esegui bank-chat-seed --upgrade.")
             account = self.banking.account(connection)
             quote = sqlite.stock(connection, stock.strip())
+            positions = (
+                sqlite.stock_positions(connection, account["id"], quote["symbol"])
+                if side == "sell" and quote is not None
+                else []
+            )
         if quote is None:
             raise BankError("Titolo non presente nel catalogo delle azioni disponibili.")
         price = quote["price_cents"]
+        owned = positions[0]["owned_micros"] if positions else 0
         if mode == "budget_eur":
-            budget_cents = int(requested * 100)
-            if budget_cents > account["balance_cents"]:
-                raise BankError(f"Saldo insufficiente per investire {money(budget_cents)}.")
-            # La divisione intera arrotonda per difetto al milionesimo di azione,
-            # così il controvalore prima dell'arrotondamento resta entro il budget.
-            quantity = budget_cents * SHARE_SCALE // price
+            requested_cents = int(decimal_amount(amount) * 100)
+            # La divisione intera approssima la quantità per difetto al milionesimo.
+            quantity = requested_cents * SHARE_SCALE // price
+            if side == "sell":
+                available_cents = stock_value_cents(owned, price)
+                if requested_cents > available_cents:
+                    raise BankError(
+                        f"Valore insufficiente. Puoi vendere fino a {money(available_cents)}."
+                    )
+                # Quando l'importo coincide con il valore dell'intera posizione,
+                # vendiamo anche l'eventuale frazione residua dovuta all'arrotondamento.
+                if requested_cents == available_cents:
+                    quantity = owned
+            elif requested_cents > account["balance_cents"]:
+                raise BankError(f"Saldo insufficiente per investire {money(requested_cents)}.")
         else:
-            if requested != requested.to_integral_value():
+            quantity = stock_quantity_micros(amount)
+            if side == "buy" and quantity % SHARE_SCALE:
                 raise BankError("Per un acquisto a quantità, indica un numero intero di azioni.")
-            quantity = int(requested) * SHARE_SCALE
-        # Il prodotto è in milionesimi di centesimo. Da mezzo centesimo si arrotonda in alto.
-        total = (quantity * price + SHARE_SCALE // 2) // SHARE_SCALE
+        if side == "sell" and quantity > owned:
+            raise BankError(f"Azioni insufficienti. Ne possiedi {shares_label(owned)}.")
+        total = stock_value_cents(quantity, price)
         if not total:
-            raise BankError("Importo troppo piccolo per acquistare una frazione di azione.")
-        if total > account["balance_cents"]:
+            raise BankError("Il controvalore dell'ordine è inferiore a un centesimo.")
+        if side == "buy" and total > account["balance_cents"]:
             raise BankError(f"Saldo insufficiente per acquistare le azioni ({money(total)}).")
         return StockOrder(
             reference,
@@ -154,6 +235,7 @@ class Investments:
             total,
             quote["quoted_on"],
             datetime.now(UTC) + timedelta(minutes=3),
+            side,
         )
 
     def receipt(self, reference: str) -> StockReceipt | None:
@@ -177,8 +259,8 @@ class Investments:
         Proposal è il riepilogo conservato in memoria, oppure None in caso di
         conferma ripetuta. Restituisce una StockReceipt con il saldo disponibile.
 
-        Nella stessa transazione controlla conto, scadenza, quotazione e saldo,
-        poi registra ordine, movimento e addebito. BankError segnala un rifiuto.
+        Nella stessa transazione controlla conto, scadenza, quotazione e
+        disponibilità, poi registra ordine, movimento e saldo. BankError segnala un rifiuto.
         Un errore SQLite si propaga e provoca il rollback.
         """
         with sqlite.connect(self.banking.path, write=True) as connection:
@@ -197,7 +279,7 @@ class Investments:
                 or proposal.account_id != account["id"]
                 or now >= proposal.expires_at
             ):
-                raise BankError("Riepilogo non disponibile o scaduto. Prepara un nuovo acquisto.")
+                raise BankError("Riepilogo non disponibile o scaduto. Prepara un nuovo ordine.")
             # Se il listino è cambiato, il cliente deve vedere e confermare un nuovo totale.
             quote = sqlite.stock(connection, proposal.symbol)
             if quote is None or (quote["price_cents"], quote["quoted_on"]) != (
@@ -214,9 +296,14 @@ class Investments:
                 proposal.price_cents,
                 proposal.total_cents,
                 now.isoformat(timespec="seconds"),
+                side=proposal.side,
             ):
+                if proposal.side == "sell":
+                    raise BankError(
+                        "Azioni insufficienti. Disponibilità variata dopo il riepilogo."
+                    )
                 raise BankError("Saldo insufficiente. Non è stato registrato alcun addebito.")
             booked = sqlite.stock_receipt(connection, account["id"], reference)
             if booked is None:
-                raise RuntimeError("Ricevuta dell'acquisto assente dopo la registrazione.")
+                raise RuntimeError("Ricevuta dell'ordine assente dopo la registrazione.")
             return stock_receipt_from_row(booked)

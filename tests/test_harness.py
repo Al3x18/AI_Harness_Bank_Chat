@@ -194,6 +194,26 @@ def test_model_can_correct_stock_tool_choice(db_path: Path) -> None:
 
 
 @pytest.mark.use_case("UC09")
+def test_stock_preview_checks_the_buy_or_sell_direction(db_path: Path) -> None:
+    """Intercetta un tool di acquisto proposto per una vendita esplicita."""
+
+    async def check() -> None:
+        """Usa due proposte simulate per verificare la correzione senza creare un acquisto."""
+        model = Scripted(
+            proposal("preview_stock_quantity", {"stock": "UniCredit", "shares": 4}),
+            proposal("preview_stock_sale_quantity", {"stock": "UniCredit", "shares": 4}),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            turn = await harness.run("Voglio vendere 4 azioni UniCredit")
+            assert turn.pending_reference is None
+            assert "Azioni insufficienti" in turn.text
+            assert model.messages[-1][-2]["tool_name"] == "preview_stock_quantity"
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
 def test_catalogue_and_three_other_reads_are_sent_to_the_model(db_path: Path) -> None:
     """Verifica il limite di quattro letture e la presenza del listino nella cronologia."""
 

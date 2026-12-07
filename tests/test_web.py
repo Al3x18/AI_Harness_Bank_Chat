@@ -47,6 +47,10 @@ def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             name, args = "list_stocks", {}
         elif question == "Voglio 100€ in azioni Apple":
             name, args = "preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}
+        elif question == "Voglio vendere 100€ di azioni Apple":
+            name, args = "preview_stock_sale_amount", {"stock": "Apple", "value_eur": "100"}
+        elif question == "Mostrami le mie azioni":
+            name, args = "list_stock_positions", {}
         else:
             name, args = "get_balance", {}
         available = {item["function"]["name"] for item in tools}
@@ -202,6 +206,30 @@ def test_web_stock_order_cancel_confirm_and_recover(web_client: TestClient, db_p
                FROM stock_orders JOIN movements ON movement_id = movements.id"""
         ).fetchall()
     assert [tuple(row) for row in orders] == [("AAPL", 526315, 10000, -10000)]
+
+    # L'API deve distinguere la vendita nell'interfaccia e accreditarla solo
+    # dopo la conferma, anche se il valore coincide con tutta la posizione.
+    sale = {"text": "Voglio vendere 100€ di azioni Apple"}
+    preview_sale = web_client.post("/api/messages", json=sale, headers=headers).json()
+    assert preview_sale["stock_side"] == "sell"
+    assert "Totale da accreditare: 100,00 EUR" in preview_sale["text"]
+    reference = preview_sale["pending_reference"]
+    cancel = {"reference": reference, "confirmed": False}
+    cancelled = web_client.post(path, json=cancel, headers=headers).json()
+    assert cancelled["status"] == "cancelled" and "Vendita annullata" in cancelled["text"]
+    positions = {"text": "Mostrami le mie azioni"}
+    still_held = web_client.post("/api/messages", json=positions, headers=headers).json()
+    assert "0,526315 azioni" in still_held["text"]
+
+    new_sale = web_client.post("/api/messages", json=sale, headers=headers).json()
+    reference = new_sale["pending_reference"]
+    confirmed = {"reference": reference, "confirmed": True}
+    sold = web_client.post(path, json=confirmed, headers=headers).json()
+    assert sold["status"] == "booked" and "Accredito totale: 100,00 EUR" in sold["text"]
+    assert "1250,00 EUR" in sold["text"]
+    assert web_client.get(f"/api/receipts/{reference}", headers=headers).json() == sold
+    empty = web_client.post("/api/messages", json=positions, headers=headers).json()
+    assert "non ci sono azioni" in empty["text"]
 
 
 @pytest.mark.use_case("UC06")

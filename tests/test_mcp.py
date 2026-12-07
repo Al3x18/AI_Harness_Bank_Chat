@@ -50,12 +50,18 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             assert "-8,00 EUR" in rows.structuredContent["message"]
             assert "5008,00 EUR" in rows.structuredContent["message"]
             catalog = (await base.list_tools()).tools
-            assert len(catalog) == 15
+            assert len(catalog) == 18
             assert all(item.outputSchema is not None for item in catalog)
             for item in catalog:
                 hints = item.annotations
                 assert hints is not None and hints.openWorldHint is False
-                previews = {"preview_transfer", "preview_stock_budget", "preview_stock_quantity"}
+                previews = {
+                    "preview_transfer",
+                    "preview_stock_budget",
+                    "preview_stock_quantity",
+                    "preview_stock_sale_amount",
+                    "preview_stock_sale_quantity",
+                }
                 changes_state = item.name in previews | {"execute_transfer", "execute_stock_order"}
                 assert hints.readOnlyHint is (not changes_state)
                 assert hints.destructiveHint is changes_state
@@ -122,6 +128,84 @@ def test_stock_order_authorization_and_rechecks(db_path: Path) -> None:
             with connect(db_path) as connection:
                 assert connection.execute("SELECT COUNT(*) FROM stock_orders").fetchone()[0] == 1
                 assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_sales_credit_once_and_recheck_the_position(db_path: Path) -> None:
+    """Prova portafoglio, vendite e ricontrollo della posizione nel database temporaneo."""
+
+    async def check() -> None:
+        """Apre due processi per il Conto Base e un terzo per il Conto Plus."""
+        quantity = {"stock": "UniCredit", "shares": 4}
+
+        async def call(client, tool: str, arguments: dict | None = None) -> Result:
+            """Invoca il tool sulla sessione MCP indicata e valida l'esito strutturato."""
+            result = await client.call_tool(tool, arguments or {})
+            assert not result.isError
+            return Result.model_validate(result.structuredContent)
+
+        async def confirm(client, preview: Result, *, key: str = KEY) -> Result:
+            """Firma il riferimento del riepilogo con la chiave indicata e tenta la conferma."""
+            assert preview.ok and preview.reference
+            signature = hmac.digest(key.encode(), preview.reference.encode(), "sha256").hex()
+            return await call(
+                client,
+                "execute_stock_order",
+                {"reference": preview.reference, "authorization": signature},
+            )
+
+        async with (
+            session(db_path) as first,
+            session(db_path) as second,
+            session(db_path, "CL002") as plus,
+        ):
+            buy = await call(first, "preview_stock_quantity", quantity | {"shares": 7})
+            assert (await confirm(first, buy)).ok
+            assert "7 azioni" in (await call(first, "list_stock_positions")).message
+            assert "non ci sono azioni" in (await call(plus, "list_stock_positions")).message
+            foreign = await call(plus, "preview_stock_sale_quantity", quantity)
+            assert not foreign.ok and "Azioni insufficienti" in foreign.message
+
+            amount = await call(
+                first, "preview_stock_sale_amount", {"stock": "UniCredit", "value_eur": "100"}
+            )
+            assert amount.stock_side == "sell" and "2,5 azioni" in amount.message
+            assert not (await confirm(plus, amount)).ok
+            assert not (await confirm(first, amount, key="errata")).ok
+            assert "7 azioni" in (await call(first, "list_stock_positions")).message
+            credited = await confirm(first, amount)
+            assert credited.ok and "Accredito totale: 100,00 EUR" in credited.message
+            assert await confirm(first, amount) == credited
+            assert "4,5 azioni" in (await call(first, "list_stock_positions")).message
+
+            over_value = await call(
+                first, "preview_stock_sale_amount", {"stock": "UniCredit", "value_eur": "181"}
+            )
+            assert not over_value.ok and "Valore insufficiente" in over_value.message
+            one = await call(first, "preview_stock_sale_quantity", quantity)
+            two = await call(second, "preview_stock_sale_quantity", quantity)
+            outcomes = await asyncio.gather(confirm(first, one), confirm(second, two))
+            assert sum(outcome.ok for outcome in outcomes) == 1
+            assert any("Disponibilità variata" in outcome.message for outcome in outcomes)
+            assert "0,5 azioni" in (await call(first, "list_stock_positions")).message
+
+            rest = await call(first, "preview_stock_sale_quantity", quantity | {"shares": "0,5"})
+            assert (await confirm(first, rest)).ok
+            assert "non ci sono azioni" in (await call(first, "list_stock_positions")).message
+            assert "1250,00 EUR" in (await call(first, "get_balance")).message
+            with connect(db_path) as connection:
+                booked = connection.execute(
+                    """SELECT quantity_micros, amount_cents FROM stock_orders
+                       JOIN movements ON movement_id = movements.id ORDER BY movement_id"""
+                ).fetchall()
+            assert [tuple(row) for row in booked] == [
+                (7_000_000, -28_000),
+                (2_500_000, 10_000),
+                (4_000_000, 16_000),
+                (500_000, 2_000),
+            ]
 
     asyncio.run(check())
 

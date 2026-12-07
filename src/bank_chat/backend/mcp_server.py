@@ -24,6 +24,7 @@ from bank_chat.backend.banking import (
     TransferDetails,
     TransferReceipt,
 )
+from bank_chat.backend.database.sqlite import StockSide
 from bank_chat.backend.investments import (
     Investments,
     StockOrder,
@@ -37,6 +38,7 @@ Currency = Annotated[str, Field(pattern=r"^[A-Za-z]{3}$")]
 Amount = Annotated[str, Field(max_length=16)]
 Reference = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 StockName = Annotated[str, Field(min_length=1, max_length=40)]
+WholeShares = Annotated[int, Field(gt=0, le=999_999_999)]
 
 
 class Result(BaseModel):
@@ -51,6 +53,7 @@ class Result(BaseModel):
     receipt: TransferReceipt | None = None
     receipt_reference: str | None = None
     stocks: list[StockQuote] | None = None
+    stock_side: StockSide | None = None
     error_code: Literal["rate_unavailable"] | None = None
 
 
@@ -190,7 +193,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Parametri:
         #     limit: massimo 1–20 movimenti, con valore predefinito 5.
         #     reference: riferimento facoltativo di una ricevuta; se presente prevale su limit.
-        # Uscita: Result con elenco o ricevuta del conto. Per un acquisto,
+        # Uscita: Result con elenco o ricevuta del conto. Per un ordine di azioni,
         # message contiene il testo e receipt_reference il riferimento.
         # Non registra movimenti; errori di dominio e database passano attraverso reply().
         def find_movements() -> str | TransferReceipt | StockReceipt:
@@ -198,7 +201,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             try:
                 return banking.movements(limit, reference)
             except ReceiptUnavailable:
-                # La ricerca dell'acquisto usa lo stesso riferimento e lo stesso conto.
+                # La ricerca dell'ordine usa lo stesso riferimento e lo stesso conto.
                 # Altri errori del servizio bancario si propagano a reply().
                 if reference and (receipt := investments.receipt(reference)) is not None:
                     return receipt
@@ -264,22 +267,34 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         lines.extend(stock.text() for stock in stocks)
         return Result(ok=True, message="\n".join(lines), stocks=stocks)
 
-    def prepare_stock_order(stock: str, mode: StockOrderMode, amount: str) -> Result:
+    @mcp_server.tool(annotations=read_only)
+    def list_stock_positions() -> Result:
+        """Mostra le azioni già possedute dal cliente, con quantità e valore del portafoglio."""
+        # L'identità proviene dalla sessione, mentre le quantità vengono dagli
+        # ordini registrati per quel conto.
+        return reply(investments.portfolio)
+
+    def prepare_stock_order(
+        stock: str, mode: StockOrderMode, amount: str, *, side: StockSide = "buy"
+    ) -> Result:
         """Sostituisce il riepilogo in memoria con titolo e importo o quantità indicati.
 
-        Usa il titolo ricercabile per nome o simbolo e la modalità della richiesta.
-        Restituisce preventivo e riferimento, oppure un rifiuto. Non addebita il conto.
+        Stock identifica il titolo. Mode e amount indicano controvalore in EUR
+        o quantità, mentre side indica acquisto o vendita.
+        Restituisce il riepilogo con riferimento o un rifiuto, senza contabilità.
         """
         nonlocal pending
         # Anche una nuova proposta rifiutata sostituisce il riepilogo precedente.
         pending = None
         try:
-            pending = investments.preview(secrets.token_hex(16), stock, mode, amount)
+            pending = investments.preview(secrets.token_hex(16), stock, mode, amount, side=side)
         except BankError as exc:
             return Result(ok=False, message=str(exc))
         except sqlite3.Error:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
-        return Result(ok=True, message=pending.summary(), reference=pending.reference)
+        return Result(
+            ok=True, message=pending.summary(), reference=pending.reference, stock_side=pending.side
+        )
 
     @mcp_server.tool(annotations=preview_only)
     def preview_stock_budget(stock: StockName, budget_eur: Amount) -> Result:
@@ -289,13 +304,27 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         return prepare_stock_order(stock, "budget_eur", budget_eur)
 
     @mcp_server.tool(annotations=preview_only)
-    def preview_stock_quantity(
-        stock: StockName, shares: Annotated[int, Field(gt=0, le=999_999_999)]
-    ) -> Result:
+    def preview_stock_quantity(stock: StockName, shares: WholeShares) -> Result:
         """Calcola il costo per un numero di azioni dichiarato, per esempio 5 azioni.
         Stock è il nome o simbolo dichiarato. Shares è la quantità intera da comprare."""
         # La quantità del cliente è fissa. Il servizio ricava il totale dalla quotazione.
         return prepare_stock_order(stock, "shares", str(shares))
+
+    @mcp_server.tool(annotations=preview_only)
+    def preview_stock_sale_amount(stock: StockName, value_eur: Amount) -> Result:
+        """Prepara una vendita per controvalore, ad esempio «Vendi 100€ di azioni UniCredit».
+        Stock è il titolo dichiarato. Value_eur è l'importo da incassare come stringa numerica."""
+        # Il preventivo converte l'importo in azioni vendibili e verifica la
+        # posizione del conto. L'accredito richiede il riferimento confermato.
+        return prepare_stock_order(stock, "budget_eur", value_eur, side="sell")
+
+    @mcp_server.tool(annotations=preview_only)
+    def preview_stock_sale_quantity(stock: StockName, shares: WholeShares | Amount) -> Result:
+        """Prepara una vendita a quantità, ad esempio «Vendi 4 azioni UniCredit».
+        Stock è il titolo dichiarato. Shares è un intero o una frazione come stringa numerica."""
+        # Il preventivo confronta la quantità con il posseduto, poi calcola il
+        # controvalore al prezzo sintetico del titolo.
+        return prepare_stock_order(stock, "shares", str(shares), side="sell")
 
     @mcp_server.tool(annotations=preview_only)
     def preview_transfer(
@@ -354,10 +383,10 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         )
     )
     def execute_stock_order(reference: Reference, authorization: str) -> Result:
-        """Registra l'acquisto del riferimento confermato con firma HMAC della sessione."""
+        """Registra l'ordine del riferimento confermato con firma HMAC della sessione."""
         # La firma arriva dall'harness dopo il comando di conferma della CLI o del web.
         # La verifica precede il consumo del riepilogo. La scrittura usa quantità e
-        # prezzo già mostrati nel preventivo. Una ripetizione può leggere la ricevuta.
+        # prezzo e verso già mostrati nel preventivo. Una ripetizione può leggere la ricevuta.
         nonlocal pending
         if not authorized(reference, authorization):
             return Result(ok=False, message="Conferma non autorizzata.")

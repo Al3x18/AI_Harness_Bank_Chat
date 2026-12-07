@@ -58,6 +58,7 @@ const suggestions = [
   },
   { label: "La mia rubrica", text: "Mostrami la mia rubrica", icon: BookUser },
   { label: "Azioni disponibili", text: "Quali azioni posso acquistare?", icon: List },
+  { label: "Le mie azioni", text: "Mostrami le mie azioni", icon: Wallet },
 ]
 
 const localDate = new Intl.DateTimeFormat("it-IT", { dateStyle: "long" })
@@ -225,6 +226,7 @@ function App() {
           pending_reference: null,
           transfer: null,
           receipt: null,
+          stock_side: null,
         }
         setMessages((items) => [...items, entry("assistant", turn.text, turn)])
       } else {
@@ -350,8 +352,8 @@ function App() {
                             cosa posso fare per te?
                           </h2>
                           <p>
-                            Chiedi informazioni sul conto o simula un bonifico
-                            o un acquisto di azioni.
+                            Chiedi informazioni sul conto o simula bonifici
+                            e ordini di azioni.
                           </p>
                         </section>
                       </MessageScrollerItem>
@@ -412,6 +414,7 @@ function App() {
                           ) : (
                             <StockOrderCard
                               summary={pending.text}
+                              side={pending.stock_side}
                               busy={!!busy}
                               onDecision={(choice) => void decide(choice)}
                             />

@@ -4,8 +4,10 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Literal
 
 DEFAULT_DB = Path("data/runtime/bank.sqlite3")
+StockSide = Literal["buy", "sell"]
 
 
 @contextmanager
@@ -274,16 +276,43 @@ def stock_receipt(
 ) -> sqlite3.Row | None:
     """Legge l'ordine per riferimento e il saldo del conto autorizzato.
 
-    Usa la connessione del chiamante. Restituisce la riga dell'acquisto del solo
-    conto indicato, con nome del titolo e saldo disponibile, oppure None.
+    Usa la connessione del chiamante. Restituisce l'ordine del solo conto
+    indicato con nome, saldo e segno del movimento, oppure None.
     """
     return connection.execute(
-        """SELECT o.*, s.name, a.balance_cents FROM stock_orders AS o
+        """SELECT o.*, s.name, a.balance_cents, m.amount_cents FROM stock_orders AS o
            JOIN stocks AS s ON s.symbol = o.symbol
            JOIN accounts AS a ON a.id = o.account_id
+           JOIN movements AS m ON m.id = o.movement_id AND m.account_id = o.account_id
            WHERE o.account_id = ? AND o.reference = ?""",
         (account_id, reference),
     ).fetchone()
+
+
+def stock_positions(
+    connection: sqlite3.Connection, account_id: str, symbol: str | None = None
+) -> list[sqlite3.Row]:
+    """Ricava le posizioni del conto da ordini e movimenti registrati.
+
+    Usa la connessione del chiamante e il conto già autorizzato. Symbol limita
+    la lettura a un titolo; None legge l'intero portafoglio. Restituisce le
+    posizioni positive in milionesimi di azione con le quotazioni del listino.
+    """
+    # Il segno del movimento distingue acquisti e vendite anche per gli ordini
+    # già registrati. I preventivi in memoria non entrano nella somma.
+    return connection.execute(
+        """SELECT s.symbol, s.name, s.price_cents,
+                  SUM(CASE WHEN m.amount_cents < 0 THEN o.quantity_micros
+                           ELSE -o.quantity_micros END) AS owned_micros
+           FROM stock_orders AS o
+           JOIN stocks AS s ON s.symbol = o.symbol
+           JOIN movements AS m ON m.id = o.movement_id AND m.account_id = o.account_id
+           WHERE o.account_id = ? AND (? IS NULL OR o.symbol = ?)
+           GROUP BY s.symbol
+           HAVING owned_micros > 0
+           ORDER BY s.name COLLATE NOCASE""",
+        (account_id, symbol, symbol),
+    ).fetchall()
 
 
 def book_stock_order(
@@ -295,21 +324,37 @@ def book_stock_order(
     price_cents: int,
     total_cents: int,
     booked_at: str,
+    *,
+    side: StockSide = "buy",
 ) -> bool:
-    """Registra ordine, movimento e addebito nella transazione del chiamante.
+    """Registra ordine, movimento e variazione di saldo nella transazione del chiamante.
 
-    Riceve conto e riferimento verificati, simbolo, quantità in milionesimi,
-    prezzo e totale in centesimi e orario ISO. Restituisce False se il saldo
-    non basta, True dopo le tre scritture. Gli errori si propagano per il rollback.
+    Riceve conto e riferimento verificati, simbolo, quantità positiva in
+    milionesimi, prezzo e totale in centesimi, orario ISO e verso dell'ordine.
+    Restituisce False per fondi o titoli insufficienti, True dopo le tre
+    scritture. Gli errori si propagano al chiamante, che esegue il rollback.
     """
-    if not debit(connection, account_id, total_cents):
-        return False
+    if side == "sell":
+        # La posizione è riletta con la scrittura riservata. Due conferme
+        # concorrenti non possono vendere la stessa quantità.
+        positions = stock_positions(connection, account_id, symbol)
+        if not positions or positions[0]["owned_micros"] < quantity_micros:
+            return False
+        connection.execute(
+            "UPDATE accounts SET balance_cents = balance_cents + ? WHERE id = ?",
+            (total_cents, account_id),
+        )
+        movement_cents, label = total_cents, "Vendita"
+    else:
+        if not debit(connection, account_id, total_cents):
+            return False
+        movement_cents, label = -total_cents, "Acquisto"
     # Il registro collega l'ordine al movimento appena scritto. Entrambi fanno
-    # parte della stessa transazione dell'addebito e vengono annullati insieme.
+    # parte della stessa transazione del saldo e vengono annullati insieme.
     movement = connection.execute(
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",
-        (account_id, booked_at, f"Acquisto azioni · {symbol}", -total_cents),
+        (account_id, booked_at, f"{label} azioni · {symbol}", movement_cents),
     )
     connection.execute(
         """INSERT INTO stock_orders

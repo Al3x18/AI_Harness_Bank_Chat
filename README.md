@@ -1,6 +1,6 @@
 # AI Harness Bank Chat
 
-Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, tassi di cambio e prezzi delle azioni nel catalogo demo. I dati sono sintetici. Bonifici e acquisti di azioni simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
+Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, tassi di cambio, listino e portafoglio azioni. I dati sono sintetici. Bonifici, acquisti e vendite simulati richiedono una conferma esplicita. La ricevuta mostra il saldo dopo l’operazione.
 
 La demo si usa da terminale o dal browser. Entrambe le interfacce usano lo stesso harness, che invoca gli strumenti bancari esposti da FastMCP. FastAPI serve la chat React e SQLite conserva i dati della demo.
 
@@ -90,3 +90,5 @@ Il dataset offre tassi sintetici tra euro e dollaro USA (USD), sterlina (GBP), f
 Per consultare il listino chiedere «Quali azioni posso acquistare?». Il catalogo include Apple, NVIDIA e UniCredit con prezzi sintetici in euro. «Voglio 100€ in azioni Apple» calcola la quantità frazionaria fino a sei decimali. «Voglio acquistare 5 azioni Apple» calcola il totale per cinque azioni. La simulazione addebita il totale in euro senza commissioni dopo la conferma. Con saldo insufficiente l’ordine viene rifiutato.
 
 La chat conserva fino a quattro consultazioni recenti, compreso il listino. L’acquisto può iniziare con «Vorrei comprare azioni Apple». Quando la chat chiede l’importo, rispondere «Per 100 euro» per ottenere il riepilogo da confermare.
+
+Chiedere «Mostrami le mie azioni» per vedere le quantità possedute e il controvalore di ciascun titolo al prezzo sintetico del listino. Dopo aver acquistato azioni UniCredit, provare «Voglio vendere 100€ di azioni UniCredit» oppure «Voglio vendere 4 azioni UniCredit». La chat mostra quantità e accredito prima della conferma. La vendita è senza commissioni e viene rifiutata se il portafoglio contiene meno azioni o un valore inferiore a quello richiesto.

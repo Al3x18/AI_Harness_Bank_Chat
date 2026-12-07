@@ -23,6 +23,8 @@ export type TransferReceipt = TransferAmounts & {
   balance_cents: number
 }
 
+export type StockSide = "buy" | "sell"
+
 export type Turn = {
   text: string
   pending_reference: string | null
@@ -30,6 +32,7 @@ export type Turn = {
   status: "reply" | "cancelled" | "booked" | "rejected" | "uncertain"
   receipt_reference: string | null
   receipt: TransferReceipt | null
+  stock_side: StockSide | null
 }
 
 export class ApiError extends Error {
