@@ -33,6 +33,18 @@ export type TransferReceipt = TransferAmounts & {
 
 export type StockSide = "buy" | "sell"
 
+export type StockOrderDetails = {
+  account: string
+  symbol: string
+  name: string
+  quantity_micros: number
+  price_cents: number
+  fee_cents: number
+  total_cents: number
+  quoted_on: string
+  expires_at: string
+}
+
 export type Turn = {
   text: string
   pending_reference: string | null
@@ -41,6 +53,7 @@ export type Turn = {
   receipt_reference: string | null
   receipt: TransferReceipt | null
   stock_side: StockSide | null
+  stock_order: StockOrderDetails | null
 }
 
 export class ApiError extends Error {

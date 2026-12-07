@@ -25,7 +25,7 @@ from bank_chat.backend.banking import (
     valid_iban,
 )
 from bank_chat.backend.database.sqlite import StockSide
-from bank_chat.backend.investments import stock_quantity_micros
+from bank_chat.backend.investments import StockOrderDetails, stock_quantity_micros
 from bank_chat.backend.mcp_server import Result
 from bank_chat.harness.ai_model import Model, ModelError
 
@@ -260,6 +260,7 @@ class Turn:
     receipt_reference: str | None = None
     receipt: TransferReceipt | None = None
     stock_side: StockSide | None = None
+    stock_order: StockOrderDetails | None = None
 
 
 def redact(value: object) -> object:
@@ -429,13 +430,14 @@ def preview_turn(result: Result) -> Turn:
     Parametri:
         result: risultato MCP che contiene messaggio ed eventuale proposta.
     Restituisce:
-        Turn con testo, riferimento da confermare e dettagli strutturati per i bonifici.
+        Turn con testo, riferimento da confermare e dettagli di bonifico o ordine azionario.
     """
     return Turn(
         result.message,
         pending_reference=result.reference,
         transfer=result.transfer,
         stock_side=result.stock_side,
+        stock_order=result.stock_order,
     )
 
 

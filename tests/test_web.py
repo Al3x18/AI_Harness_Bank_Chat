@@ -1,6 +1,7 @@
 """Verifica che l’API web riusi il flusso MCP e isoli conto e conferme."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -245,11 +246,11 @@ def test_web_transfer_cancel_and_confirm_twice(web_client: TestClient, db_path: 
 
 @pytest.mark.use_case("UC09")
 def test_web_stock_order_cancel_confirm_and_recover(web_client: TestClient, db_path: Path) -> None:
-    """Verifica il catalogo e l'acquisto frazionario attraverso l'API e il server MCP.
+    """Verifica catalogo, acquisto e vendita frazionari attraverso l’API e il server MCP.
 
-    Usa il client HTTP di test e il suo database temporaneo. Annulla la prima
-    proposta, conferma la seconda due volte e recupera la ricevuta per riferimento.
-    Restituisce None dopo aver controllato l'addebito e il movimento associato.
+    Usa il client HTTP di test e il suo database temporaneo. Verifica i dettagli
+    delle schede, l’annullamento, la conferma ripetuta e il recupero della ricevuta.
+    Restituisce None dopo aver controllato l’addebito, l’accredito e la posizione.
     """
     headers = start_chat(web_client, "CL001")
     stocks = web_client.post(
@@ -262,6 +263,21 @@ def test_web_stock_order_cancel_confirm_and_recover(web_client: TestClient, db_p
     request = {"text": "Voglio 100€ in azioni Apple"}
     preview = web_client.post("/api/messages", json=request, headers=headers).json()
     assert preview["pending_reference"] and "0,526315 azioni" in preview["text"]
+    assert preview["stock_side"] == "buy"
+    details = preview["stock_order"]
+    assert details == {
+        "account": "•••001",
+        "symbol": "AAPL",
+        "name": "Apple",
+        "quantity_micros": 526315,
+        "price_cents": 19000,
+        "fee_cents": 0,
+        "total_cents": 10000,
+        "quoted_on": details["quoted_on"],
+        "expires_at": details["expires_at"],
+    }
+    assert details["quoted_on"] in stocks["text"]
+    assert datetime.fromisoformat(details["expires_at"]).tzinfo is not None
     assert web_client.get("/api/session").json()["pending"] == preview
     decision = {"reference": preview["pending_reference"], "confirmed": False}
     path = "/api/operations/decision"
@@ -288,6 +304,11 @@ def test_web_stock_order_cancel_confirm_and_recover(web_client: TestClient, db_p
     sale = {"text": "Voglio vendere 100€ di azioni Apple"}
     preview_sale = web_client.post("/api/messages", json=sale, headers=headers).json()
     assert preview_sale["stock_side"] == "sell"
+    assert preview_sale["stock_order"] == {
+        **details,
+        "expires_at": preview_sale["stock_order"]["expires_at"],
+    }
+    assert web_client.get("/api/session").json()["pending"] == preview_sale
     assert "Totale da accreditare: 100,00 EUR" in preview_sale["text"]
     reference = preview_sale["pending_reference"]
     cancel = {"reference": reference, "confirmed": False}

@@ -240,6 +240,7 @@ function App() {
           transfer: null,
           receipt: null,
           stock_side: null,
+          stock_order: null,
         }
         setMessages((items) => [...items, entry("assistant", turn.text, turn)])
       } else {
@@ -422,6 +423,7 @@ function App() {
                             <StockOrderCard
                               summary={pending.text}
                               side={pending.stock_side}
+                              details={pending.stock_order}
                               busy={!!busy}
                               onDecision={(choice) => void decide(choice)}
                             />

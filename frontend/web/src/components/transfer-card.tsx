@@ -1,4 +1,4 @@
-import { ArrowUpRight, CircleCheck, Clock3 } from "lucide-react"
+import { ArrowDownLeft, ArrowUpRight, CircleCheck, Clock3 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -9,7 +9,12 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import type { StockSide, Transfer, TransferReceipt } from "@/lib/chat-api"
+import type {
+  StockOrderDetails,
+  StockSide,
+  Transfer,
+  TransferReceipt,
+} from "@/lib/chat-api"
 
 const money = new Intl.NumberFormat("it-IT", {
   style: "currency",
@@ -19,6 +24,13 @@ const time = new Intl.DateTimeFormat("it-IT", {
   hour: "2-digit",
   minute: "2-digit",
 })
+const quoteDate = new Intl.DateTimeFormat("it-IT", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  timeZone: "UTC",
+})
+const shares = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 6 })
 
 type DecisionProps = {
   busy: boolean
@@ -30,27 +42,95 @@ type TransferCardProps = ({ transfer: Transfer } & DecisionProps) | { receipt: T
 function DecisionButtons({ busy, onDecision, label }: DecisionProps & { label: string }) {
   return (
     <CardFooter className="flex flex-wrap gap-2">
-      <Button size="lg" variant="outline" disabled={busy} onClick={() => onDecision(false)}>
+      <Button
+        size="lg"
+        variant="outline"
+        className="min-h-11"
+        disabled={busy}
+        onClick={() => onDecision(false)}
+      >
         Annulla
       </Button>
-      <Button size="lg" disabled={busy} onClick={() => onDecision(true)}>
+      <Button size="lg" className="min-h-11" disabled={busy} onClick={() => onDecision(true)}>
         {label}
       </Button>
     </CardFooter>
   )
 }
 
+function ConfirmationExpiry({ expiresAt }: { expiresAt: string }) {
+  return (
+    <p className="transfer-expiry">
+      <Clock3 aria-hidden="true" /> Scade alle{" "}
+      <time dateTime={expiresAt}>{time.format(new Date(expiresAt))}</time>
+    </p>
+  )
+}
+
 export function StockOrderCard({
   summary,
   side,
+  details,
   ...decision
-}: { summary: string; side: StockSide | null } & DecisionProps) {
+}: { summary: string; side: StockSide | null; details: StockOrderDetails | null } & DecisionProps) {
+  const isSale = side === "sell"
+  const Icon = isSale ? ArrowDownLeft : ArrowUpRight
+
   return (
     <Card className="transfer-card">
-      <CardContent className="chat-text">{summary}</CardContent>
+      {details ? (
+        <>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Icon aria-hidden="true" className="size-4 text-primary" />
+              {isSale ? "Riepilogo vendita azioni" : "Riepilogo acquisto azioni"}
+            </CardTitle>
+            <CardDescription>Verifica i dati prima di confermare.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <dl className="transfer-details tabular-nums">
+              <div>
+                <dt>{isSale ? "Conto di accredito" : "Conto di addebito"}</dt>
+                <dd>{details.account}</dd>
+              </div>
+              <div>
+                <dt>Titolo</dt>
+                <dd>{details.name} ({details.symbol})</dd>
+              </div>
+              <div>
+                <dt>Numero di azioni</dt>
+                <dd>{shares.format(details.quantity_micros / 1_000_000)}</dd>
+              </div>
+              <div>
+                <dt>Prezzo per azione</dt>
+                <dd>{money.format(details.price_cents / 100)}</dd>
+              </div>
+              <div>
+                <dt>Data quotazione</dt>
+                <dd>
+                  <time dateTime={details.quoted_on}>
+                    {quoteDate.format(new Date(details.quoted_on))}
+                  </time>
+                </dd>
+              </div>
+              <div>
+                <dt>Commissione</dt>
+                <dd>{money.format(details.fee_cents / 100)}</dd>
+              </div>
+              <div className="transfer-total">
+                <dt>{isSale ? "Totale da accreditare" : "Totale da addebitare"}</dt>
+                <dd>{money.format(details.total_cents / 100)}</dd>
+              </div>
+            </dl>
+            <ConfirmationExpiry expiresAt={details.expires_at} />
+          </CardContent>
+        </>
+      ) : (
+        <CardContent className="chat-text">{summary}</CardContent>
+      )}
       <DecisionButtons
         {...decision}
-        label={side === "sell" ? "Conferma vendita" : "Conferma acquisto"}
+        label={isSale ? "Conferma vendita" : "Conferma acquisto"}
       />
     </Card>
   )
@@ -107,12 +187,7 @@ export function TransferCard(props: TransferCardProps) {
             </div>
           )}
         </dl>
-        {"transfer" in props && (
-          <p className="transfer-expiry">
-            <Clock3 aria-hidden="true" /> Scade alle{" "}
-            {time.format(new Date(props.transfer.expires_at))}
-          </p>
-        )}
+        {"transfer" in props && <ConfirmationExpiry expiresAt={props.transfer.expires_at} />}
       </CardContent>
       {"receipt" in props ? (
         <CardFooter className="transfer-balance">

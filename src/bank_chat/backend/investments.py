@@ -15,6 +15,7 @@ from bank_chat.backend.database.sqlite import StockSide
 
 StockOrderMode = Literal["budget_eur", "shares"]
 SHARE_SCALE = 1_000_000
+STOCK_FEE_CENTS = 0
 
 
 class StockQuote(BaseModel):
@@ -30,6 +31,20 @@ class StockQuote(BaseModel):
         return (
             f"{self.name} ({self.symbol}) · {money(self.price_cents)} per azione · {self.quoted_on}"
         )
+
+
+class StockOrderDetails(BaseModel):
+    """Dati pubblici del riepilogo, con quantità in milionesimi e importi in centesimi."""
+
+    account: str
+    symbol: str
+    name: str
+    quantity_micros: int
+    price_cents: int
+    fee_cents: int
+    total_cents: int
+    quoted_on: str
+    expires_at: datetime
 
 
 def shares_label(quantity_micros: int) -> str:
@@ -80,6 +95,24 @@ class StockOrder:
     expires_at: datetime
     side: StockSide = "buy"
 
+    def details(self) -> StockOrderDetails:
+        """Restituisce i dati dell’ordine in attesa con il numero di conto mascherato.
+
+        Usa quantità, quotazione, totale e scadenza già fissati nell’istanza.
+        Espone la commissione prevista per le azioni senza modificare l’ordine.
+        """
+        return StockOrderDetails(
+            account=f"•••{self.account_id[-3:]}",
+            symbol=self.symbol,
+            name=self.name,
+            quantity_micros=self.quantity_micros,
+            price_cents=self.price_cents,
+            fee_cents=STOCK_FEE_CENTS,
+            total_cents=self.total_cents,
+            quoted_on=self.quoted_on,
+            expires_at=self.expires_at,
+        )
+
     def summary(self) -> str:
         """Mostra conto, titolo, quantità, prezzo e addebito o accredito da confermare."""
         action, cash_flow = (
@@ -89,7 +122,8 @@ class StockOrder:
             f"Riepilogo {action} · Conto •••{self.account_id[-3:]}\n"
             f"{self.name} ({self.symbol}) · {shares_label(self.quantity_micros)}\n"
             f"Prezzo per azione: {money(self.price_cents)} · Quotazione del {self.quoted_on}\n"
-            f"Totale da {cash_flow}: {money(self.total_cents)} · Commissioni: 0,00 EUR\n"
+            f"Totale da {cash_flow}: {money(self.total_cents)} · "
+            f"Commissioni: {money(STOCK_FEE_CENTS)}\n"
             "Il riepilogo è valido per tre minuti."
         )
 

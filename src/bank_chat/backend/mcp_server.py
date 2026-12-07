@@ -28,6 +28,7 @@ from bank_chat.backend.database.sqlite import StockSide
 from bank_chat.backend.investments import (
     Investments,
     StockOrder,
+    StockOrderDetails,
     StockOrderMode,
     StockQuote,
     StockReceipt,
@@ -54,6 +55,7 @@ class Result(BaseModel):
     receipt_reference: str | None = None
     stocks: list[StockQuote] | None = None
     stock_side: StockSide | None = None
+    stock_order: StockOrderDetails | None = None
     error_code: Literal["rate_unavailable"] | None = None
 
 
@@ -292,7 +294,11 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         except sqlite3.Error:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
         return Result(
-            ok=True, message=pending.summary(), reference=pending.reference, stock_side=pending.side
+            ok=True,
+            message=pending.summary(),
+            reference=pending.reference,
+            stock_side=pending.side,
+            stock_order=pending.details(),
         )
 
     @mcp_server.tool(annotations=preview_only)
