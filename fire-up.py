@@ -1,10 +1,12 @@
 """Prepara e avvia la demo da terminale o nel browser."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -12,29 +14,57 @@ VENV = ROOT / ".venv"
 WEB = ROOT / "frontend" / "web"
 
 
-def install_if_changed(command: list[str], manifest: Path, stamp: Path) -> None:
+def install_if_changed(
+    command: list[str],
+    manifest: Path,
+    stamp: Path,
+    *,
+    snapshot: Callable[[Path], bytes] = Path.read_bytes,
+) -> None:
     """Riutilizza le dipendenze finché il file che le descrive resta uguale.
 
     Parametri:
         command: comando di installazione come lista di argomenti, senza shell intermedia.
         manifest: file che descrive le dipendenze richieste.
         stamp: copia dell’ultimo manifest installato con successo, usata come confronto.
+        snapshot: rappresentazione del manifest da confrontare e conservare nello stamp.
     Effetti:
         Esegue il comando solo se il contenuto è cambiato e aggiorna stamp dopo il successo.
         Restituisce None; errori di filesystem o installazione si propagano al chiamante.
     """
-    current = manifest.read_bytes()
-    if stamp.is_file() and stamp.read_bytes() == current:
+    current = snapshot(manifest)
+    try:
+        installed = snapshot(stamp) if stamp.is_file() else None
+    except ValueError:
+        # Una copia incompleta non attesta un'installazione riuscita.
+        installed = None
+    if installed == current:
         return
     subprocess.run(command, cwd=ROOT, check=True)
     stamp.write_bytes(current)
+
+
+def web_dependency_snapshot(path: Path) -> bytes:
+    """Confronta le dipendenze npm ignorando la versione del pacchetto radice.
+
+    Path è il lockfile attuale o la copia dell'ultima installazione riuscita.
+    Restituisce una rappresentazione JSON stabile. Conserva le versioni e tutti
+    i metadati dei pacchetti installati. Gli errori di lettura si propagano.
+    """
+    lock = json.loads(path.read_bytes())
+    lock.pop("version", None)
+    root_package = lock.get("packages", {}).get("")
+    if root_package is not None:
+        root_package.pop("version", None)
+    return json.dumps(lock, sort_keys=True).encode()
 
 
 def build_web() -> None:
     """Installa le dipendenze JavaScript e compila l’interfaccia React.
 
     Non riceve parametri: usa la cartella WEB del progetto.
-    Installa le dipendenze se cambia package-lock.json e ricompila React con npm.
+    Installa le dipendenze se cambia il lockfile, a parte la versione del progetto,
+    e ricompila React con npm.
     Restituisce None; RuntimeError segnala npm assente, mentre gli errori dei comandi
     interrompono l’avvio. Non avvia un secondo server di sviluppo frontend.
     """
@@ -42,9 +72,10 @@ def build_web() -> None:
     if npm is None:
         raise RuntimeError("Installa Node.js con npm. È consigliata la versione 24 LTS.")
     install_if_changed(
-        [npm, "--prefix", str(WEB), "ci"],
+        [npm, "--prefix", str(WEB), "ci", "--prefer-offline", "--no-audit"],
         WEB / "package-lock.json",
         WEB / "node_modules" / ".bank-chat-lock.json",
+        snapshot=web_dependency_snapshot,
     )
     subprocess.run([npm, "--prefix", str(WEB), "run", "build"], cwd=ROOT, check=True)
 
