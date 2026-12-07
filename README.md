@@ -36,7 +36,7 @@ ollama pull qwen2.5:3b
 bank-chat-seed
 ```
 
-Eseguire `bank-chat-seed` solo al primo avvio. SQLite salva il database in `data/runtime/bank.sqlite3`. Per aggiungere rubrica e IBAN del conto a un database demo precedente, eseguire `bank-chat-seed --upgrade` nel venv. L’aggiornamento conserva saldi e bonifici.
+Eseguire `bank-chat-seed` solo al primo avvio. SQLite salva il database in `data/runtime/bank.sqlite3`. Per aggiornare un database demo precedente, eseguire `bank-chat-seed --upgrade` nel venv. L’aggiornamento conserva saldi e bonifici.
 
 ### CLI
 
@@ -84,3 +84,5 @@ Ai lanci successivi vengono riutilizzati i dati già salvati, compresi saldi, mo
 Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?», «Qual è il mio IBAN?» o «Mostrami la mia rubrica». Per provare una scrittura, chiedere «Fai un bonifico di 25 euro a Francesco Rossi» e controllare il riepilogo prima di confermare. Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo.
 
 Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione sono in `logs/`.
+
+Il dataset offre tassi sintetici tra euro e dollaro USA (USD), sterlina (GBP), franco svizzero (CHF) e dollaro canadese (CAD), in entrambi i versi.

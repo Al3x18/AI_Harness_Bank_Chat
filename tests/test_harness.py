@@ -194,7 +194,7 @@ def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
     """Verifica la memoria del cambio con un database temporaneo e risposte simulate.
 
     Parametri:
-        db_path: database di prova con il cambio EUR/USD e senza una quotazione EUR/GBP.
+        db_path: database di prova con il cambio EUR/USD e senza una quotazione EUR/AUD.
     Esito:
         Restituisce None. Le asserzioni verificano che il seguito conservi l’importo
         della conversione precedente, anche quando mancava la quotazione.
@@ -208,16 +208,16 @@ def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
         """
         model = Scripted(
             proposal("get_balance", {}),
-            proposal("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "100"}),
+            proposal("convert_currency", {"base": "EUR", "quote": "AUD", "amount": "100"}),
             proposal("convert_currency", {"base": "EUR", "quote": "USD", "amount": "100"}),
-            proposal("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "abc"}),
+            proposal("convert_currency", {"base": "EUR", "quote": "AUD", "amount": "abc"}),
         )
         async with session(db_path) as client:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
             balance = await harness.run("Quanto ho sul conto?")
-            question = "100 euro in sterline?"
+            question = "100 euro in dollari australiani?"
             unavailable = await harness.run(question)
-            assert "Nessun tasso demo disponibile per EUR/GBP" in unavailable.text
+            assert "Nessun tasso demo disponibile per EUR/AUD" in unavailable.text
 
             converted = await harness.run("E in dollari?")
             assert "100,00 EUR ≈ 110,00 USD" in converted.text
@@ -227,12 +227,12 @@ def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
                 balance.text,
                 question,
             ]
-            assert "convert 100 EUR to GBP" in context[3]
+            assert "convert 100 EUR to AUD" in context[3]
             assert unavailable.text in context[3]
             assert context[4:] == ["E in dollari?"]
 
             history = harness.history.copy()
-            invalid = await harness.run("Converti abc euro in sterline")
+            invalid = await harness.run("Converti abc euro in dollari australiani")
             assert "Indica un importo positivo" in invalid.text
             assert harness.history == history
 

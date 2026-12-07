@@ -24,6 +24,25 @@ DEMO_MOVEMENTS = {
     "AC001": ("Bonifico da Studio Aurora · Rimborso spese", "Pagamento carta · Nike"),
     "AC002": ("Bonifico da Elena Moretti · Rimborso cena", "Pagamento carta · Coop"),
 }
+DEMO_EUR_RATES = {"GBP": "0.86", "CHF": "0.94", "CAD": "1.50"}
+
+
+def prepare_exchange_rates(connection: sqlite3.Connection) -> None:
+    """Aggiunge i cambi sintetici alla data dell'ultimo riferimento demo EUR/USD.
+
+    Usa la connessione già aperta dal chiamante e la data del seed, se presente.
+    Conserva le quotazioni già inserite. Restituisce None e lascia commit e rollback
+    al chiamante; gli errori SQLite si propagano.
+    """
+    effective_on = connection.execute(
+        "SELECT MAX(effective_on) FROM exchange_rates WHERE base = 'EUR' AND quote = 'USD'"
+    ).fetchone()[0] or date.today().isoformat()
+    connection.executemany(
+        """INSERT INTO exchange_rates (base, quote, rate, effective_on, source)
+           VALUES ('EUR', ?, ?, ?, 'Dataset sintetico')
+           ON CONFLICT (base, quote, effective_on) DO NOTHING""",
+        [(quote, rate, effective_on) for quote, rate in DEMO_EUR_RATES.items()],
+    )
 
 
 def prepare_beneficiaries(connection: sqlite3.Connection) -> None:
@@ -56,7 +75,7 @@ def upgrade_database(path: Path) -> None:
     Parametri:
         path: percorso di una demo già esistente, da aggiornare senza reinizializzarla.
     Effetti:
-        Aggiunge IBAN e rubrica mancanti e aggiorna le vecchie causali dimostrative.
+        Aggiunge IBAN, rubrica e cambi mancanti e aggiorna le vecchie causali dimostrative.
         Conserva saldi e operazioni registrate; la transazione annulla le modifiche
         in caso di errore. Restituisce None; può essere richiamata più volte.
     """
@@ -72,6 +91,7 @@ def upgrade_database(path: Path) -> None:
             [(iban, account) for account, iban in DEMO_ACCOUNT_IBANS.items()],
         )
         prepare_beneficiaries(connection)
+        prepare_exchange_rates(connection)
         for account, (credit, debit) in DEMO_MOVEMENTS.items():
             connection.executemany(
                 """UPDATE movements SET description = ? WHERE account_id = ?
@@ -180,6 +200,7 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
             ("EUR", "USD", "1.10", today.isoformat(), "Dataset sintetico"),
         ],
     )
+    prepare_exchange_rates(connection)
     connection.executemany(
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",

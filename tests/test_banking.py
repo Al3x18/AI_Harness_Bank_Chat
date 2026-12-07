@@ -146,6 +146,7 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
     bank.execute(proposal.reference, proposal)
     with sqlite.connect(db_path, write=True) as connection:
         connection.execute("DROP TABLE beneficiaries")
+        connection.execute("DELETE FROM exchange_rates WHERE quote <> 'USD'")
         connection.execute("DROP INDEX accounts_by_iban")
         connection.execute("ALTER TABLE accounts DROP COLUMN iban")
         connection.execute("UPDATE movements SET description = 'Acquisto simulato' WHERE id = 2")
@@ -160,6 +161,7 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
     assert "Bonifico a Mario Rossi" in bank.movements(5, None)
     assert len(bank.beneficiaries()) == 3
     assert len(Banking(db_path, "CL002").beneficiaries()) == 3
+    assert "86,00 GBP" in bank.exchange("EUR", "GBP", "100")
     with sqlite.connect(db_path) as connection:
         assert connection.execute("SELECT COUNT(DISTINCT iban) FROM accounts").fetchone()[0] == 2
         assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5

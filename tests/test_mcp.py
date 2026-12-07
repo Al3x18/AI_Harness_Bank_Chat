@@ -90,6 +90,9 @@ def test_fees_calculation_and_catalogue(db_path: Path) -> None:
                 ("get_bank_info", {"topic": "assistenza"}, "Catalogo Banca Demo"),
                 ("get_exchange_rate", {"base": "EUR", "quote": "USD"}, "1,1 USD"),
                 ("convert_currency", {"base": "USD", "quote": "EUR", "amount": "100"}, "90,91 EUR"),
+                ("convert_currency", {"base": "EUR", "quote": "GBP", "amount": "100"}, "86,00 GBP"),
+                ("convert_currency", {"base": "CHF", "quote": "EUR", "amount": "94"}, "100,00 EUR"),
+                ("get_exchange_rate", {"base": "EUR", "quote": "CAD"}, "1,5 CAD"),
                 ("get_exchange_rate", {"base": "EUR", "quote": "JPY"}, "Nessun tasso"),
             ]:
                 result = await client.call_tool(tool, params)
