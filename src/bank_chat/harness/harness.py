@@ -89,8 +89,39 @@ STOCK_AMOUNT = re.compile(
     r"(?:\s*(?P<unit>€|eur(?:o)?\b|azion[ei]\b|shares?\b))?",
     re.I,
 )
+STOCK_COUNT_WORDS = {
+    "un": 1,
+    "uno": 1,
+    "una": 1,
+    "due": 2,
+    "tre": 3,
+    "quattro": 4,
+    "cinque": 5,
+    "sei": 6,
+    "sette": 7,
+    "otto": 8,
+    "nove": 9,
+    "dieci": 10,
+    "undici": 11,
+    "dodici": 12,
+    "tredici": 13,
+    "quattordici": 14,
+    "quindici": 15,
+    "sedici": 16,
+    "diciassette": 17,
+    "diciotto": 18,
+    "diciannove": 19,
+    "venti": 20,
+}
+STOCK_COUNT_IN_WORDS = re.compile(
+    rf"\b({'|'.join(STOCK_COUNT_WORDS)})(?:\s+|['’])(?=azion[ei]\b)", re.I
+)
 STOCK_BUY_WORD = re.compile(r"\b(?:compr(?:a|are|o|ami)|acquist(?:a|are|o|ami))\b", re.I)
 STOCK_SELL_WORD = re.compile(r"\b(?:vend(?:i|ere|o|ita|imi)|ced(?:i|ere|o))\b", re.I)
+STOCK_SIDE_WORDS: dict[StockSide, re.Pattern[str]] = {
+    "buy": STOCK_BUY_WORD,
+    "sell": STOCK_SELL_WORD,
+}
 TRANSFER_LOG = re.compile(r"\b(?:bonific\w*|trasfer\w*|manda\w*|invi\w*|transfer|send)\b", re.I)
 BENEFICIARY = re.compile(r"(?im)(^Beneficiario: *).*?(?= *\||$)")
 MISSING_CONTACT_NAME = re.compile(r"(?m)^(Non ho trovato «)[^»\n]+(» nella tua rubrica\.)")
@@ -101,9 +132,21 @@ ASK_TRANSFER = (
 )
 ASK_STOCK = "Indica il titolo e l’importo in euro o il numero di azioni dell’ordine."
 STOCK_QUESTIONS = {
-    "stock_amount": "Quanto vuoi spendere o incassare in euro, oppure quante azioni vuoi indicare?",
+    "stock_amount": "Quale importo in euro o quante azioni vuoi indicare?",
     "stock_name": "Quale titolo? Dimmi il nome o il simbolo.",
     "stock_details": ASK_STOCK,
+}
+STOCK_SIDE_QUESTIONS = {
+    "buy": {
+        "stock_amount": "Quanto vuoi spendere in euro o quante azioni vuoi acquistare?",
+        "stock_name": "Quale titolo vuoi acquistare?",
+        "stock_details": "Quale titolo vuoi acquistare e per quale importo o quantità?",
+    },
+    "sell": {
+        "stock_amount": "Quanto vuoi ricavare in euro o quante azioni vuoi vendere?",
+        "stock_name": "Quale titolo vuoi vendere?",
+        "stock_details": "Quale titolo vuoi vendere e per quale importo o quantità?",
+    },
 }
 CLARIFICATIONS = {
     "greeting": "Ciao! Come posso aiutarti?",
@@ -122,11 +165,14 @@ CLARIFY_FUNCTION = {
         "and explicitly requested transfers with missing data, invalid or incomplete IBAN or "
         "unsupported currency (transfer_details), "
         "or an explicit stock order missing title (stock_name), amount (stock_amount), "
-        "or both (stock_details)."
+        "or both (stock_details). Include stock_side for a stock clarification when known."
     ),
     "parameters": {
         "type": "object",
-        "properties": {"reason": {"type": "string", "enum": ["help", *CLARIFICATIONS]}},
+        "properties": {
+            "reason": {"type": "string", "enum": ["help", *CLARIFICATIONS]},
+            "stock_side": {"type": "string", "enum": ["buy", "sell"]},
+        },
         "required": ["reason"],
         "additionalProperties": False,
     },
@@ -142,6 +188,7 @@ For any account other than the customer's own (including IDs named by the user),
 For the customer's own IBAN, including "Mi dai le coordinate per ricevere un bonifico?",
 call get_account_iban with {}.
 For recent transactions use list_movements with a plain JSON integer, e.g. {"limit": 3}.
+Omit reference for a list of recent movements.
 "Quanto costa un prelievo ATM?" asks for get_atm_fees with {} (both networks).
 Only set network to "own" or "other" when the customer specifies it.
 For exchange rates always specify both base and quote. "Qual è il cambio euro dollaro?"
@@ -171,16 +218,18 @@ Use list_stock_positions for what the customer already owns, e.g. "Mostrami le m
 For advice on which stock to choose or for live prices, use clarify_request with out_of_scope.
 For a purchase specified as a number of shares use preview_stock_quantity.
 "Voglio acquistare 5 azioni Apple" means preview_stock_quantity with {"stock":"Apple","shares":5}.
+"Acquista una azione NVIDIA" means preview_stock_quantity with {"stock":"NVIDIA","shares":1}.
 If the number has a € or euro unit, it is a budget even if the sentence mentions "azioni".
 "Voglio 100€ in azioni Apple" means preview_stock_budget with {"stock":"Apple","budget_eur":"100"}.
 "Voglio vendere 100€ di azioni UniCredit" means preview_stock_sale_amount with
 {"stock":"UniCredit","value_eur":"100"}.
 "Voglio vendere 4 azioni UniCredit" means preview_stock_sale_quantity with
 {"stock":"UniCredit","shares":4}. Use a string for a fractional sale quantity.
-Copy the requested stock name or ticker verbatim. Never substitute a name with its ticker.
+Use the requested stock name or its ticker from the catalogue.
 If an explicit buy or sell request is missing a detail, use clarify_request:
 stock_name for a missing title, stock_amount for a missing euro budget or share count,
-stock_details if both are missing. Use ambiguous for a hypothetical or negated request.
+stock_details if both are missing. Include stock_side if known. Use ambiguous for a hypothetical
+or negated request.
 When the chat just asked for stock details, combine an answer with that unfinished order.
 "Voglio comprare azioni Apple" followed by "Per 100 euro" means preview_stock_budget
 with {"stock":"Apple","budget_eur":"100"}. Likewise, a name alone can complete a stated budget.
@@ -312,15 +361,52 @@ def mentions_name(question: str, name: str) -> bool:
     )
 
 
-def supplied_stock_data(question: str, stock: str, mode: str, amount: str) -> bool:
+def stock_amount_matches(question: str) -> list[re.Match[str]]:
+    """Rileva importi e quantità nel testo, anche con una quantità d'azioni in lettere.
+
+    Converte in cifre i cardinali italiani comuni solo quando precedono l'unità
+    «azione» o «azioni». Restituisce le corrispondenze con valore e unità.
+    """
+    normalized = STOCK_COUNT_IN_WORDS.sub(
+        lambda match: f"{STOCK_COUNT_WORDS[match[1].casefold()]} ", question
+    )
+    return list(STOCK_AMOUNT.finditer(normalized))
+
+
+def compatible_stock_draft(
+    question: str, draft: list[tuple[str, str]], side: StockSide
+) -> list[tuple[str, str]] | None:
+    """Verifica se il verso proposto può usare i dati dell'ordine in corso.
+
+    Se question dichiara il verso opposto a side, restituisce None. Se l'utente
+    avvia esplicitamente un ordine nel verso scelto, scarta l'eventuale bozza
+    del verso opposto. Un seguito privo di indicazione del verso conserva
+    solo una bozza compatibile.
+    """
+    opposite = STOCK_BUY_WORD if side == "sell" else STOCK_SELL_WORD
+    if opposite.search(question):
+        return None
+    if any(opposite.search(text) for text, _ in draft):
+        return [] if STOCK_SIDE_WORDS[side].search(question) else None
+    return draft
+
+
+def supplied_stock_data(
+    question: str, stock: str, mode: str, amount: str, *, aliases: tuple[str, ...] = ()
+) -> bool:
     """Confronta titolo, importo e unità proposti con i dati espliciti del turno.
 
     Question è il testo del turno corrente. Stock e amount sono i dati proposti,
-    mentre mode indica l'unità prevista dal tool scelto. Restituisce False per
-    valori assenti, non validi, ambigui o espressi in un'altra unità.
+    mentre mode indica l'unità prevista dal tool scelto. Aliases contiene gli
+    identificativi equivalenti del titolo risolti dal listino. Restituisce False
+    per valori assenti, non validi, ambigui o espressi in un'altra unità.
     """
-    matches = list(STOCK_AMOUNT.finditer(question))
-    if not stock.strip() or not mentions_name(question, stock) or len(matches) != 1:
+    matches = stock_amount_matches(question)
+    if (
+        not stock.strip()
+        or len(matches) != 1
+        or not any(mentions_name(question, identifier) for identifier in (stock, *aliases))
+    ):
         return False
     match = matches[0]
     unit = (match["unit"] or "").casefold()
@@ -404,6 +490,17 @@ def validate_proposal(
             f"Parametri non validi per {name}. "
             "Campo arguments, vincolo dello schema: type. Tipo atteso: object."
         )
+    if name == "list_movements":
+        # Alcuni modelli includono il tipo insieme al valore. Recuperiamo il
+        # solo intero esplicito, poi applichiamo comunque i limiti dello schema.
+        limit = arguments.get("limit")
+        if (
+            isinstance(limit, dict)
+            and limit.keys() == {"type", "value"}
+            and limit["type"] == "integer"
+            and type(limit["value"]) is int
+        ):
+            arguments = {**arguments, "limit": limit["value"]}
     error = next(validators[name].iter_errors(arguments), None)
     if error is not None:
         return schema_feedback(name, error)
@@ -600,15 +697,37 @@ class Harness:
             PREVIEW_TOOL, {"iban": iban, "beneficiary": beneficiary, "amount": amount}
         )
 
-    def clarify(self, reason: str, question: str, draft: list[tuple[str, str]]) -> Turn:
+    def clarify(
+        self,
+        reason: str,
+        question: str,
+        draft: list[tuple[str, str]],
+        *,
+        stock_side: StockSide | None = None,
+    ) -> Turn:
         """Restituisce il chiarimento e conserva i dati dichiarati per un ordine incompleto.
 
         Reason identifica la domanda da mostrare. Question e draft contengono le
         richieste del cliente per il turno corrente e i chiarimenti precedenti.
+        Stock_side è il verso proposto dal modello, se disponibile.
         I messaggi con un IBAN riconoscibile rimangono fuori dalla memoria.
         """
         self.log.info("Richiesta di chiarimento | %s", reason)
         clarification = CLARIFICATIONS[reason]
+        if stock_side is None and reason in STOCK_QUESTIONS:
+            # Se manca il verso nella proposta di chiarimento, un verbo esplicito
+            # nel turno basta per scegliere la formulazione della domanda.
+            stated_sides = [
+                side for side, pattern in STOCK_SIDE_WORDS.items() if pattern.search(question)
+            ]
+            if len(stated_sides) == 1:
+                stock_side = stated_sides[0]
+        if stock_side is not None and reason in STOCK_QUESTIONS:
+            compatible = compatible_stock_draft(question, draft, stock_side)
+            if compatible is None:
+                return Turn(CLARIFICATIONS["ambiguous"])
+            draft = compatible
+            clarification = STOCK_SIDE_QUESTIONS[stock_side][reason]
         if reason in STOCK_QUESTIONS and not PARTIAL_IBAN.search(question):
             self.stock_draft = [*draft, (question, clarification)][-STOCK_DRAFT_TURNS:]
         return Turn(clarification)
@@ -726,40 +845,50 @@ class Harness:
         """
         # La scelta del tool spetta al modello. Qui si respingono le proposte
         # che contraddicono un acquisto o una vendita esplicita nella richiesta.
-        contrary_side = STOCK_BUY_WORD if side == "sell" else STOCK_SELL_WORD
-        if contrary_side.search(question):
+        compatible = compatible_stock_draft(question, draft, side)
+        if compatible is None:
             return "mismatch"
         stock, amount = arguments.get("stock", ""), str(arguments.get(mode, ""))
         if supplied_stock_data(question, stock, mode, amount):
             return None
         if PARTIAL_IBAN.search(question):
             return "mismatch"
-        order_text = "\n".join([*(text for text, _ in draft), question])
-        if contrary_side.search(order_text):
-            return "mismatch"
-        has_amount = STOCK_AMOUNT.search(order_text) is not None
-        complete = supplied_stock_data(order_text, stock, mode, amount)
-        if complete and mentions_name(question, stock):
-            return None
-        named = bool(stock.strip()) and mentions_name(order_text, stock)
-        if named and not has_amount:
-            return "stock_amount"
-        if named and not complete:
-            return "mismatch"
 
         catalogue = await self.call_tool("list_stocks", {})
         if catalogue is None or not catalogue.ok or catalogue.stocks is None:
             return "mismatch"
-        if complete:
-            if STOCK_AMOUNT.search(question) and not any(
-                mentions_name(question, quote.name) or mentions_name(question, quote.symbol)
+        proposed = stock.strip().casefold()
+        quote = next(
+            (
+                quote
                 for quote in catalogue.stocks
+                if proposed in {quote.name.casefold(), quote.symbol.casefold()}
+            ),
+            None,
+        )
+        # Nome e ticker sono equivalenti solo se appartengono alla stessa voce MCP.
+        aliases = (quote.name, quote.symbol) if quote is not None else ()
+        current_titles = {
+            row.symbol
+            for row in catalogue.stocks
+            if mentions_name(question, row.name) or mentions_name(question, row.symbol)
+        }
+        if supplied_stock_data(question, stock, mode, amount, aliases=aliases):
+            return None if len(current_titles) <= 1 else "mismatch"
+
+        order_text = "\n".join([*(text for text, _ in compatible), question])
+        has_amount = bool(stock_amount_matches(order_text))
+        if supplied_stock_data(order_text, stock, mode, amount, aliases=aliases):
+            if len(current_titles) <= 1 and any(
+                mentions_name(question, identifier) for identifier in (stock, *aliases)
             ):
                 return None
+            if stock_amount_matches(question) and not current_titles:
+                return None
             return "mismatch"
-        if any(
-            mentions_name(order_text, quote.name) or mentions_name(order_text, quote.symbol)
-            for quote in catalogue.stocks
+        if (stock.strip() and mentions_name(order_text, stock)) or any(
+            mentions_name(order_text, row.name) or mentions_name(order_text, row.symbol)
+            for row in catalogue.stocks
         ):
             return "mismatch" if has_amount else "stock_amount"
         return "stock_name" if has_amount else "stock_details"
@@ -850,7 +979,9 @@ class Harness:
                     reason = arguments["reason"]
                     if reason == "help":
                         return await self.describe_capabilities(question, functions)
-                    return self.clarify(reason, question, draft)
+                    return self.clarify(
+                        reason, question, draft, stock_side=arguments.get("stock_side")
+                    )
                 stock_order = STOCK_PREVIEWS.get(name)
                 # Il modello ha già scelto il tool. Verificare anche l'unità evita
                 # che un budget in euro diventi per errore un numero di azioni.
@@ -859,8 +990,8 @@ class Harness:
                     if stock_order
                     else None
                 )
-                if feedback is not None and feedback in STOCK_QUESTIONS:
-                    return self.clarify(feedback, question, draft)
+                if stock_order and feedback is not None and feedback in STOCK_QUESTIONS:
+                    return self.clarify(feedback, question, draft, stock_side=stock_order[1])
                 if feedback == "mismatch":
                     last_error = ASK_STOCK
                     self.log.info("Proposta rifiutata | %s | dati discordanti", name)

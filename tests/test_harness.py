@@ -162,6 +162,10 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
         ("Voglio 100€ in azioni Apple", "Apple", "budget_eur", "100", True),
         ("Voglio spendere €100,50 in AAPL", "AAPL", "budget_eur", "100.50", True),
         ("Voglio acquistare 5 azioni Apple", "Apple", "shares", "5", True),
+        ("Acquista una azioni NVIDIA", "NVIDIA", "shares", "1", True),
+        ("Acquista un’azione NVIDIA", "NVIDIA", "shares", "1", True),
+        ("Acquista tre azioni NVIDIA", "NVIDIA", "shares", "3", True),
+        ("Acquista tre azioni NVIDIA", "NVIDIA", "shares", "2", False),
         ("Voglio 5 euro in azioni Apple", "Apple", "shares", "5", False),
         ("Voglio 100 dollari in azioni Apple", "Apple", "budget_eur", "100", False),
         ("Voglio 100€ in azioni Apple", "NVIDIA", "budget_eur", "100", False),
@@ -212,6 +216,51 @@ def test_stock_preview_checks_the_buy_or_sell_direction(db_path: Path) -> None:
             assert turn.pending_reference is None
             assert "Azioni insufficienti" in turn.text
             assert model.messages[-1][-2]["tool_name"] == "preview_stock_quantity"
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_order_accepts_words_and_the_catalogue_ticker(db_path: Path) -> None:
+    """Verifica la quantità in lettere e l'equivalenza fra nome e ticker via MCP."""
+
+    async def check() -> None:
+        """Usa due proposte simulate per riprodurre le due richieste su NVIDIA."""
+        model = Scripted(
+            proposal("preview_stock_quantity", {"stock": "NVIDIA", "shares": 1}),
+            proposal("preview_stock_quantity", {"stock": "NVDA", "shares": 1}),
+        )
+        async with session(db_path) as mcp:
+            harness = Harness(model, mcp, KEY, logging.getLogger("test"))
+            for question in ("acquista una azioni nvidia", "voglio acquistare 1 azione nvidia"):
+                turn = await harness.run(question)
+                assert turn.pending_reference and turn.stock_side == "buy"
+                assert "NVIDIA (NVDA) · 1 azione" in turn.text
+                assert "125,00 EUR" in turn.text
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_clarifications_keep_buy_and_sell_separate(db_path: Path) -> None:
+    """Verifica che una nuova richiesta di vendita sostituisca il chiarimento di acquisto."""
+
+    async def check() -> None:
+        """Esegue due richieste incomplete per lo stesso titolo con versi opposti."""
+        model = Scripted(
+            proposal("preview_stock_quantity", {"stock": "NVDA"}),
+            proposal("preview_stock_sale_quantity", {"stock": "NVIDIA"}),
+            proposal("clarify_request", {"reason": "stock_amount"}),
+        )
+        async with session(db_path) as mcp:
+            harness = Harness(model, mcp, KEY, logging.getLogger("test"))
+            buy = await harness.run("Voglio acquistare azioni NVIDIA")
+            assert buy.text == "Quanto vuoi spendere in euro o quante azioni vuoi acquistare?"
+            sell = await harness.run("Voglio vendere azioni NVIDIA")
+            assert sell.text == "Quanto vuoi ricavare in euro o quante azioni vuoi vendere?"
+            assert len(harness.stock_draft) == 1
+            buy_again = await harness.run("Voglio acquistare azioni NVIDIA")
+            assert buy_again.text == buy.text
 
     asyncio.run(check())
 
@@ -634,7 +683,7 @@ def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> Non
         Le sessioni MCP aperte nel contesto vengono chiuse al termine della prova.
         """
         model = Scripted(
-            proposal("list_movements", {"limit": {"type": "integer", "value": 1}}),
+            proposal("list_movements", {"limit": {"type": "integer", "value": "1"}}),
             proposal("list_movements", {"limit": 1}),
         )
         async with session(db_path, "CL002") as client:
@@ -648,6 +697,35 @@ def test_movement_limit_feedback_allows_the_model_to_retry(db_path: Path) -> Non
                 "Campo limit" in feedback["content"]
                 and "Tipo atteso: integer" in feedback["content"]
             )
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC02")
+def test_wrapped_movement_limit_after_a_confirmed_transfer(db_path: Path) -> None:
+    """Riproduce il limite incapsulato nel log dopo un bonifico registrato."""
+
+    async def check() -> None:
+        """Conferma il bonifico e legge tre movimenti dal server MCP reale."""
+        model = Scripted(
+            proposal("preview_transfer", PROPOSAL),
+            proposal("get_balance", {}),
+            proposal(
+                "list_movements", {"limit": {"type": "integer", "value": 3}, "reference": None}
+            ),
+        )
+        async with session(db_path) as mcp:
+            harness = Harness(model, mcp, KEY, logging.getLogger("test"))
+            preview = await harness.run(REQUEST)
+            assert preview.pending_reference
+            assert (
+                await harness.decide(preview.pending_reference, confirmed=True)
+            ).status == "booked"
+            assert "1199,00 EUR" in (await harness.run("Quanto ho sul conto?")).text
+            movements = await harness.run("Mostrami gli ultimi tre movimenti")
+            assert len(movements.text.splitlines()) == 3
+            assert "Bonifico a Mario Rossi" in movements.text
+            assert len(model.messages) == 3
 
     asyncio.run(check())
 

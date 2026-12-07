@@ -35,9 +35,11 @@ class StockQuote(BaseModel):
 def shares_label(quantity_micros: int) -> str:
     """Converte quantity_micros da milionesimi di azione a testo per il cliente.
 
-    Restituisce la quantità con la virgola decimale e senza zeri finali.
+    Restituisce la quantità con la virgola decimale e la relativa unità.
     """
-    return format((Decimal(quantity_micros) / SHARE_SCALE).normalize(), "f").replace(".", ",")
+    quantity = format((Decimal(quantity_micros) / SHARE_SCALE).normalize(), "f").replace(".", ",")
+    unit = "azione" if quantity_micros == SHARE_SCALE else "azioni"
+    return f"{quantity} {unit}"
 
 
 def stock_quantity_micros(value: str) -> int:
@@ -81,13 +83,11 @@ class StockOrder:
     def summary(self) -> str:
         """Mostra conto, titolo, quantità, prezzo e addebito o accredito da confermare."""
         action, cash_flow = (
-            ("vendita", "accreditare")
-            if self.side == "sell"
-            else ("acquisto", "addebitare")
+            ("vendita", "accreditare") if self.side == "sell" else ("acquisto", "addebitare")
         )
         return (
             f"Riepilogo {action} · Conto •••{self.account_id[-3:]}\n"
-            f"{self.name} ({self.symbol}) · {shares_label(self.quantity_micros)} azioni\n"
+            f"{self.name} ({self.symbol}) · {shares_label(self.quantity_micros)}\n"
             f"Prezzo per azione: {money(self.price_cents)} · Quotazione del {self.quoted_on}\n"
             f"Totale da {cash_flow}: {money(self.total_cents)} · Commissioni: 0,00 EUR\n"
             "Il riepilogo è valido per tre minuti."
@@ -117,7 +117,7 @@ def stock_receipt_from_row(row: sqlite3.Row) -> StockReceipt:
     return StockReceipt(
         reference,
         f"{action}. Riferimento: {reference}\n"
-        f"{row['name']} ({row['symbol']}) · {shares_label(row['quantity_micros'])} azioni\n"
+        f"{row['name']} ({row['symbol']}) · {shares_label(row['quantity_micros'])}\n"
         f"Prezzo per azione: {money(row['price_cents'])}\n"
         f"{cash_flow} totale: {money(row['total_cents'])}\n"
         f"Saldo disponibile: {money(row['balance_cents'])}",
@@ -159,7 +159,7 @@ class Investments:
             return "Nel tuo portafoglio non ci sono azioni."
         lines = ["Azioni che possiedi · Valori al prezzo di listino"]
         lines.extend(
-            f"{row['name']} ({row['symbol']}) · {shares_label(row['owned_micros'])} azioni"
+            f"{row['name']} ({row['symbol']}) · {shares_label(row['owned_micros'])}"
             f" · Valore: {money(stock_value_cents(row['owned_micros'], row['price_cents']))}"
             for row in positions
         )
@@ -219,7 +219,7 @@ class Investments:
             if side == "buy" and quantity % SHARE_SCALE:
                 raise BankError("Per un acquisto a quantità, indica un numero intero di azioni.")
         if side == "sell" and quantity > owned:
-            raise BankError(f"Azioni insufficienti. Ne possiedi {shares_label(owned)}.")
+            raise BankError(f"Azioni insufficienti. Disponibilità: {shares_label(owned)}.")
         total = stock_value_cents(quantity, price)
         if not total:
             raise BankError("Il controvalore dell'ordine è inferiore a un centesimo.")
