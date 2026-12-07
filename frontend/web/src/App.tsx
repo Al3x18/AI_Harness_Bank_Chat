@@ -539,9 +539,10 @@ function App() {
                           <span>
                             Saldo iniziale {euro.format(profile.starting_balance_cents / 100)}
                           </span>
+                          <span>Bonifico {displayFee(profile.transfer_fee_cents)}</span>
                           <span>
-                            Bonifico {displayFee(profile.transfer_fee_cents)}
-                            {" · "}ATM altre banche {displayFee(profile.other_atm_fee_cents)}
+                            Commissione di prelievo agli ATM di altre banche{" "}
+                            {displayFee(profile.other_atm_fee_cents)}
                           </span>
                         </span>
                       </span>
