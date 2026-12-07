@@ -70,8 +70,9 @@ def prepare_exchange_rates(connection: sqlite3.Connection) -> None:
     """Aggiunge i cambi sintetici alla data dell'ultimo riferimento demo EUR/USD.
 
     Usa la connessione già aperta dal chiamante e la data del seed, se presente.
-    Conserva le quotazioni già inserite. Restituisce None e lascia commit e rollback
-    al chiamante; gli errori SQLite si propagano.
+    La chiave composta da coppia e data rende ripetibile l'aggiornamento.
+    Restituisce None e lascia commit e rollback al chiamante. Gli errori SQLite
+    si propagano al chiamante.
     """
     effective_on = (
         connection.execute(

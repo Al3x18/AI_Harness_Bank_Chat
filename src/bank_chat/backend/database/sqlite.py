@@ -180,7 +180,8 @@ def debit(connection: sqlite3.Connection, account_id: str, total_cents: int) -> 
 
     Usa la connessione e la transazione di scrittura del chiamante, il conto già
     verificato e un totale positivo in centesimi. Restituisce True se il saldo
-    è stato aggiornato; un rifiuto lascia il saldo intatto. Gli errori si propagano.
+    è stato aggiornato. Il vincolo sul saldo fa parte dello stesso UPDATE
+    che registra l'addebito. Gli errori si propagano al chiamante.
     """
     return bool(
         connection.execute(
@@ -303,6 +304,8 @@ def book_stock_order(
     """
     if not debit(connection, account_id, total_cents):
         return False
+    # Il registro collega l'ordine al movimento appena scritto. Entrambi fanno
+    # parte della stessa transazione dell'addebito e vengono annullati insieme.
     movement = connection.execute(
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",

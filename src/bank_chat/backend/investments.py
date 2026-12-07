@@ -14,7 +14,10 @@ SHARE_SCALE = 1_000_000
 
 
 def shares_label(quantity_micros: int) -> str:
-    """Formatta una quantità in milionesimi di azione con la virgola decimale."""
+    """Converte quantity_micros da milionesimi di azione a testo per il cliente.
+
+    Restituisce la quantità con la virgola decimale e senza zeri finali.
+    """
     return format((Decimal(quantity_micros) / SHARE_SCALE).normalize(), "f").replace(".", ",")
 
 
@@ -52,7 +55,11 @@ class StockReceipt:
 
 
 def stock_receipt_from_row(row: sqlite3.Row) -> StockReceipt:
-    """Formatta l'ordine registrato e il saldo disponibile al momento della lettura."""
+    """Costruisce la ricevuta dalla riga che unisce ordine, titolo e conto.
+
+    Restituisce il riferimento e il testo con il saldo disponibile al momento
+    della lettura. Il prezzo e il totale provengono dall'ordine registrato.
+    """
     reference = row["reference"]
     return StockReceipt(
         reference,
@@ -72,7 +79,12 @@ class Investments:
         self.banking = banking
 
     def catalogue(self) -> str:
-        """Legge nome, simbolo, prezzo sintetico in EUR e data per ogni titolo disponibile."""
+        """Legge il listino comune dal database del servizio bancario della sessione.
+
+        Restituisce nome, simbolo, prezzo sintetico in EUR e data per ogni titolo,
+        oppure un messaggio di catalogo vuoto. Solleva BankError se la demo deve
+        essere aggiornata. Gli errori SQLite si propagano al server MCP.
+        """
         with sqlite.connect(self.banking.path) as connection:
             if not sqlite.stock_catalog_exists(connection):
                 raise BankError("Catalogo azioni non disponibile. Esegui bank-chat-seed --upgrade.")
@@ -90,11 +102,13 @@ class Investments:
     def preview(self, reference: str, stock: str, mode: StockOrderMode, amount: str) -> StockOrder:
         """Calcola un riepilogo senza scritture, valido per tre minuti.
 
-        Il riferimento proviene dal server. Cerca stock per nome o simbolo.
-        Amount indica un budget EUR o una quantità intera secondo mode.
-        Il budget compra frazioni arrotondate per difetto al milionesimo;
-        l'addebito è arrotondato al centesimo più vicino. BankError segnala
-        dati non validi, catalogo assente o fondi insufficienti.
+        Il server genera reference. Stock è il nome o il simbolo del titolo.
+        Amount è un valore numerico come testo. Mode indica se il valore è
+        un budget in EUR o un numero intero di azioni.
+
+        Restituisce uno StockOrder per il conto della sessione. BankError
+        segnala dati non validi, titolo o catalogo assente o saldo insufficiente.
+        Il saldo viene letto per il preventivo e ricontrollato alla conferma.
         """
         requested = decimal_amount(amount)
         with sqlite.connect(self.banking.path) as connection:
@@ -109,11 +123,14 @@ class Investments:
             budget_cents = int(requested * 100)
             if budget_cents > account["balance_cents"]:
                 raise BankError(f"Saldo insufficiente per investire {money(budget_cents)}.")
+            # La divisione intera arrotonda per difetto al milionesimo di azione,
+            # così il controvalore prima dell'arrotondamento resta entro il budget.
             quantity = budget_cents * SHARE_SCALE // price
         else:
             if requested != requested.to_integral_value():
                 raise BankError("Per un acquisto a quantità, indica un numero intero di azioni.")
             quantity = int(requested) * SHARE_SCALE
+        # Il prodotto è in milionesimi di centesimo. Da mezzo centesimo si arrotonda in alto.
         total = (quantity * price + SHARE_SCALE // 2) // SHARE_SCALE
         if not total:
             raise BankError("Importo troppo piccolo per acquistare una frazione di azione.")
@@ -134,8 +151,9 @@ class Investments:
     def receipt(self, reference: str) -> StockReceipt | None:
         """Cerca una ricevuta sul conto della sessione, anche dopo un riavvio.
 
-        Restituisce None se il riferimento non è presente o il database demo è
-        precedente all'estensione. La lettura non modifica lo stato.
+        Reference identifica l'ordine da cercare nel conto risolto da Banking.
+        Restituisce la ricevuta oppure None per un riferimento assente o un
+        database precedente all'estensione. Un conto assente causa BankError.
         """
         with sqlite.connect(self.banking.path) as connection:
             if not sqlite.stock_catalog_exists(connection):
@@ -147,15 +165,20 @@ class Investments:
     def execute(self, reference: str, proposal: StockOrder | None) -> StockReceipt:
         """Registra l'ordine confermato oppure restituisce la ricevuta già registrata.
 
-        Usa il riferimento firmato e la proposta conservata dal server. Nella stessa
-        transazione controlla titolarità, scadenza, quotazione e saldo, poi registra
-        ordine, movimento e addebito. BankError segnala un rifiuto. Un errore SQLite
-        si propaga e provoca il rollback.
+        Il server verifica la firma di reference prima di chiamare il metodo.
+        Proposal è il riepilogo conservato in memoria, oppure None in caso di
+        conferma ripetuta. Restituisce una StockReceipt con il saldo disponibile.
+
+        Nella stessa transazione controlla conto, scadenza, quotazione e saldo,
+        poi registra ordine, movimento e addebito. BankError segnala un rifiuto.
+        Un errore SQLite si propaga e provoca il rollback.
         """
         with sqlite.connect(self.banking.path, write=True) as connection:
             account = self.banking.account(connection)
             if not sqlite.stock_catalog_exists(connection):
                 raise BankError("Catalogo azioni non disponibile. Esegui bank-chat-seed --upgrade.")
+            # La ricevuta persistita permette di rispondere a una conferma ripetuta
+            # anche dopo che il server ha consumato il riepilogo in memoria.
             previous = sqlite.stock_receipt(connection, account["id"], reference)
             if previous is not None:
                 return stock_receipt_from_row(previous)
@@ -167,6 +190,7 @@ class Investments:
                 or now >= proposal.expires_at
             ):
                 raise BankError("Riepilogo non disponibile o scaduto. Prepara un nuovo acquisto.")
+            # Se il listino è cambiato, il cliente deve vedere e confermare un nuovo totale.
             quote = sqlite.stock(connection, proposal.symbol)
             if quote is None or (quote["price_cents"], quote["quoted_on"]) != (
                 proposal.price_cents,

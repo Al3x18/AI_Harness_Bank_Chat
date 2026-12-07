@@ -115,7 +115,11 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         return Result(ok=True, message=result)
 
     def authorized(reference: str, authorization: str) -> bool:
-        """Verifica la firma del riferimento con la chiave temporanea della sessione."""
+        """Confronta authorization con la firma HMAC del riferimento confermato.
+
+        Restituisce True se la chiave temporanea della sessione è presente
+        e la firma coincide. Una risposta del modello non genera questa firma.
+        """
         expected = hmac.digest(confirm_key.encode(), reference.encode(), "sha256").hex()
         return bool(confirm_key) and secrets.compare_digest(
             authorization.encode(), expected.encode()
@@ -179,13 +183,16 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Parametri:
         #     limit: massimo 1–20 movimenti, con valore predefinito 5.
         #     reference: riferimento facoltativo di una ricevuta; se presente prevale su limit.
-        # Uscita: Result con elenco testuale oppure ricevuta strutturata del proprio conto.
+        # Uscita: Result con elenco o ricevuta del conto. Per un acquisto,
+        # message contiene il testo e receipt_reference il riferimento.
         # Non registra movimenti; errori di dominio e database passano attraverso reply().
         def find_movements() -> str | TransferReceipt | StockReceipt:
             """Cerca i movimenti o una ricevuta tra le operazioni del conto corrente."""
             try:
                 return banking.movements(limit, reference)
             except ReceiptUnavailable:
+                # La ricerca dell'acquisto usa lo stesso riferimento e lo stesso conto.
+                # Altri errori del servizio bancario si propagano a reply().
                 if reference and (receipt := investments.receipt(reference)) is not None:
                     return receipt
                 raise
@@ -234,6 +241,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     @mcp_server.tool(annotations=read_only)
     def list_stocks() -> Result:
         """Elenca le azioni acquistabili e i prezzi per azione nella demo."""
+        # Legge il listino comune e restituisce prezzo e data nel messaggio MCP.
         return reply(investments.catalogue)
 
     def prepare_stock_order(stock: str, mode: StockOrderMode, amount: str) -> Result:
@@ -243,6 +251,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         Restituisce preventivo e riferimento, oppure un rifiuto. Non addebita il conto.
         """
         nonlocal pending
+        # Anche una nuova proposta rifiutata sostituisce il riepilogo precedente.
         pending = None
         try:
             pending = investments.preview(secrets.token_hex(16), stock, mode, amount)
@@ -256,6 +265,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     def preview_stock_budget(stock: StockName, budget_eur: Amount) -> Result:
         """Calcola quante azioni acquistare con un importo in euro, per esempio 100€ in azioni.
         Stock è il nome o simbolo dichiarato. Budget_eur è l'importo come stringa numerica."""
+        # Il servizio calcola sul listino la frazione acquistabile entro il budget.
         return prepare_stock_order(stock, "budget_eur", budget_eur)
 
     @mcp_server.tool(annotations=preview_only)
@@ -264,6 +274,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     ) -> Result:
         """Calcola il costo per un numero di azioni dichiarato, per esempio 5 azioni.
         Stock è il nome o simbolo dichiarato. Shares è la quantità intera da comprare."""
+        # La quantità del cliente è fissa. Il servizio ricava il totale dalla quotazione.
         return prepare_stock_order(stock, "shares", str(shares))
 
     @mcp_server.tool(annotations=preview_only)
@@ -324,7 +335,9 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     )
     def execute_stock_order(reference: Reference, authorization: str) -> Result:
         """Registra l'acquisto del riferimento confermato con firma HMAC della sessione."""
-        # Consuma soltanto il riepilogo corrispondente; una ripetizione legge la ricevuta.
+        # La firma arriva dall'harness dopo il comando di conferma della CLI o del web.
+        # La verifica precede il consumo del riepilogo. La scrittura usa quantità e
+        # prezzo già mostrati nel preventivo. Una ripetizione può leggere la ricevuta.
         nonlocal pending
         if not authorized(reference, authorization):
             return Result(ok=False, message="Conferma non autorizzata.")

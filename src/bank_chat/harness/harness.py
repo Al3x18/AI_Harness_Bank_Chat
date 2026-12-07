@@ -274,9 +274,9 @@ def mentions_name(question: str, name: str) -> bool:
 def supplied_stock_data(question: str, stock: str, mode: str, amount: str) -> bool:
     """Confronta titolo, importo e unità proposti con i dati espliciti del turno.
 
-    Usa il nome o simbolo proposto dal modello, la modalità e il valore numerico.
-    Restituisce False per valori assenti, non validi, ambigui o espressi in un'altra
-    unità. Il controllo riguarda i dati dell'ordine dopo la scelta del tool.
+    Question è il testo del turno corrente. Stock e amount sono i dati proposti,
+    mentre mode indica l'unità prevista dal tool scelto. Restituisce False per
+    valori assenti, non validi, ambigui o espressi in un'altra unità.
     """
     matches = list(STOCK_AMOUNT.finditer(question))
     if not stock.strip() or not mentions_name(question, stock) or len(matches) != 1:
@@ -615,6 +615,8 @@ class Harness:
                     self.log.info("Richiesta di chiarimento | %s", arguments["reason"])
                     return Turn(CLARIFICATIONS[arguments["reason"]])
                 stock_mode = STOCK_PREVIEWS.get(name)
+                # Il modello ha già scelto il tool. Verificare anche l'unità evita
+                # che un budget in euro diventi per errore un numero di azioni.
                 if stock_mode and not supplied_stock_data(
                     question, arguments["stock"], stock_mode, str(arguments[stock_mode])
                 ):
@@ -768,6 +770,8 @@ class Harness:
                 status="cancelled",
             )
         self.last_submission = (reference, None)
+        # Il server usa la firma per collegare la scrittura al riferimento appena
+        # confermato tramite il comando dedicato.
         authorization = hmac.digest(self.confirmation_key.encode(), reference.encode(), "sha256")
         try:
             result = await self.call_tool(
