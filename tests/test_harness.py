@@ -856,7 +856,7 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
                 directory_call,
                 proposal("preview_transfer", {"beneficiary": "Francesco Rossi", "amount": "20"}),
                 proposal("preview_transfer", {"beneficiary": "Martina Riva", "amount": "30"}),
-                proposal("preview_transfer", {"beneficiary": "marina riva", "amount": "30"}),
+                proposal("preview_transfer", {"beneficiary": "marina riva", "amount": "5001"}),
             )
             first = Harness(first_model, base, KEY, logging.getLogger("test"))
             second = Harness(second_model, plus, KEY, logging.getLogger("test"))
@@ -874,7 +874,7 @@ def test_contact_lookup_and_transfer_use_only_the_current_rubrica(
             assert "IBAN [IBAN italiano completo]" in typo.text
             assert "Martina Riva" not in caplog.text
             assert "Non ho trovato «[omesso]» nella tua rubrica" in caplog.text
-            saved = await second.run("Fai un bonifico di 30 euro a marina riva")
+            saved = await second.run("Fai un bonifico di 5001 euro a marina riva")
             assert saved.pending_reference is None
             assert "Saldo insufficiente" in saved.text
             incomplete = await first.run(

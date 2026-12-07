@@ -36,7 +36,7 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             one = await base.call_tool("get_profile", {})
             two = await plus.call_tool("get_profile", {})
             assert one.structuredContent["message"] != two.structuredContent["message"]
-            for client, amount in [(base, "1250,00 EUR"), (plus, "22,00 EUR")]:
+            for client, amount in [(base, "1250,00 EUR"), (plus, "5000,00 EUR")]:
                 balance = await client.call_tool("get_balance", {})
                 assert amount in balance.structuredContent["message"]
             for client, account in [(base, "AC001"), (plus, "AC002")]:
@@ -46,8 +46,9 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
                     result.structuredContent["message"]
                     == f"IBAN del conto •••{account[-3:]}: {iban}"
                 )
-            rows = await plus.call_tool("list_movements", {"limit": 1})
+            rows = await plus.call_tool("list_movements", {"limit": 2})
             assert "-8,00 EUR" in rows.structuredContent["message"]
+            assert "5008,00 EUR" in rows.structuredContent["message"]
             catalog = (await base.list_tools()).tools
             assert len(catalog) == 15
             assert all(item.outputSchema is not None for item in catalog)
@@ -95,7 +96,7 @@ def test_stock_order_authorization_and_rechecks(db_path: Path) -> None:
             session(db_path, "CL002") as plus,
         ):
             refused = await plus.call_tool(
-                "preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}
+                "preview_stock_budget", {"stock": "Apple", "budget_eur": "5001"}
             )
             assert "Saldo insufficiente" in refused.structuredContent["message"]
             preview = await first.call_tool("preview_stock_quantity", quantity)
@@ -185,7 +186,7 @@ def test_transfer_requires_correct_key_and_profile(db_path: Path) -> None:
         """
         async with session(db_path) as base, session(db_path, "CL002") as plus:
             arguments = {"iban": DEMO_IBAN, "beneficiary": "Mario Rossi", "amount": "50"}
-            poor = await plus.call_tool("preview_transfer", arguments)
+            poor = await plus.call_tool("preview_transfer", arguments | {"amount": "5001"})
             assert "Saldo insufficiente" in poor.structuredContent["message"]
             raw = await base.call_tool("preview_transfer", arguments)
             preview = Result.model_validate(raw.structuredContent)

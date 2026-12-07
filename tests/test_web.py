@@ -95,7 +95,7 @@ def test_select_profile_clears_previous_context(web_client: TestClient) -> None:
     assert base["opened_at"].endswith("Z")
     new = start_chat(web_client, "CL002")
     result = web_client.post("/api/messages", json={"text": "Quanto ho sul conto?"}, headers=new)
-    assert "22,00 EUR" in result.json()["text"]
+    assert "5000,00 EUR" in result.json()["text"]
     assert web_client.post("/api/messages", json={"text": "Saldo"}, headers=old).status_code == 409
     assert web_client.delete("/api/session", headers=new).status_code == 204
     assert web_client.get("/api/session").status_code == 401

@@ -26,6 +26,8 @@ DEMO_MOVEMENTS = {
 }
 DEMO_EUR_RATES = {"GBP": "0.86", "CHF": "0.94", "CAD": "1.50"}
 DEMO_STOCKS = [("AAPL", "Apple", 19_000), ("UCG", "UniCredit", 4_000), ("NVDA", "NVIDIA", 12_500)]
+DEMO_PLUS_BALANCE_CENTS = 500_000
+DEMO_PLUS_CARD_PAYMENT_CENTS = 800
 
 
 def prepare_investments(connection: sqlite3.Connection) -> None:
@@ -206,7 +208,14 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         "VALUES (?, ?, ?, ?, ?, ?)",
         [
             ("AC001", "CL001", "BASE", "EUR", 125_000, DEMO_ACCOUNT_IBANS["AC001"]),
-            ("AC002", "CL002", "PLUS", "EUR", 2200, DEMO_ACCOUNT_IBANS["AC002"]),
+            (
+                "AC002",
+                "CL002",
+                "PLUS",
+                "EUR",
+                DEMO_PLUS_BALANCE_CENTS,
+                DEMO_ACCOUNT_IBANS["AC002"],
+            ),
         ],
     )
     connection.executemany(
@@ -252,8 +261,18 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         [
             ("AC001", f"{start}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][0], 130_000),
             ("AC001", f"{today}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][1], -5000),
-            ("AC002", f"{start}T08:00:00+00:00", DEMO_MOVEMENTS["AC002"][0], 3000),
-            ("AC002", f"{today}T08:00:00+00:00", DEMO_MOVEMENTS["AC002"][1], -800),
+            (
+                "AC002",
+                f"{start}T08:00:00+00:00",
+                DEMO_MOVEMENTS["AC002"][0],
+                DEMO_PLUS_BALANCE_CENTS + DEMO_PLUS_CARD_PAYMENT_CENTS,
+            ),
+            (
+                "AC002",
+                f"{today}T08:00:00+00:00",
+                DEMO_MOVEMENTS["AC002"][1],
+                -DEMO_PLUS_CARD_PAYMENT_CENTS,
+            ),
         ],
     )
 
