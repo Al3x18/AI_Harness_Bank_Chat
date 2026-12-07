@@ -19,15 +19,18 @@ from bank_chat.backend.banking import (
     Beneficiary,
     Profile,
     RateUnavailable,
+    ReceiptUnavailable,
     Transfer,
     TransferDetails,
     TransferReceipt,
 )
+from bank_chat.backend.investments import Investments, StockOrder, StockOrderMode, StockReceipt
 
 SECRET_ENV = "BANK_CHAT_CONFIRMATION_KEY"
 Currency = Annotated[str, Field(pattern=r"^[A-Za-z]{3}$")]
 Amount = Annotated[str, Field(max_length=16)]
 Reference = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+StockName = Annotated[str, Field(min_length=1, max_length=40)]
 
 
 class Result(BaseModel):
@@ -40,6 +43,7 @@ class Result(BaseModel):
     transfer: TransferDetails | None = None
     beneficiaries: list[Beneficiary] | None = None
     receipt: TransferReceipt | None = None
+    receipt_reference: str | None = None
     error_code: Literal["rate_unavailable"] | None = None
 
 
@@ -51,7 +55,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         customer_id: cliente associato al processo; i tool non possono cambiarlo.
         confirm_key: segreto condiviso con l’harness per verificare le conferme.
     Restituisce:
-        FastMCP con gli undici strumenti registrati, ancora da avviare con run().
+        FastMCP con gli strumenti registrati, ancora da avviare con run().
         Ogni server conserva una sola proposta in attesa, separata dal database.
     """
 
@@ -78,11 +82,15 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     read_only = ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
     )
+    preview_only = ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
+    )
 
     banking = Banking(path, customer_id)
-    pending: Transfer | None = None
+    investments = Investments(banking)
+    pending: Transfer | StockOrder | None = None
 
-    def reply(operation: Callable[[], str | TransferReceipt]) -> Result:
+    def reply(operation: Callable[[], str | TransferReceipt | StockReceipt]) -> Result:
         """Traduce errori di dominio in risultati senza dettagli interni.
 
         Parametri:
@@ -102,7 +110,16 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
         if isinstance(result, TransferReceipt):
             return Result(ok=True, message=result.text(), receipt=result)
+        if isinstance(result, StockReceipt):
+            return Result(ok=True, message=result.text, receipt_reference=result.reference)
         return Result(ok=True, message=result)
+
+    def authorized(reference: str, authorization: str) -> bool:
+        """Verifica la firma del riferimento con la chiave temporanea della sessione."""
+        expected = hmac.digest(confirm_key.encode(), reference.encode(), "sha256").hex()
+        return bool(confirm_key) and secrets.compare_digest(
+            authorization.encode(), expected.encode()
+        )
 
     @mcp_server.tool(annotations=read_only)
     def get_profile() -> Result:
@@ -158,12 +175,22 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         limit: Annotated[int, Field(ge=1, le=20)] = 5, reference: Reference | None = None
     ) -> Result:
         """Mostra gli ultimi movimenti o cerca la ricevuta per riferimento esatto."""
+
         # Parametri:
         #     limit: massimo 1–20 movimenti, con valore predefinito 5.
         #     reference: riferimento facoltativo di una ricevuta; se presente prevale su limit.
         # Uscita: Result con elenco testuale oppure ricevuta strutturata del proprio conto.
         # Non registra movimenti; errori di dominio e database passano attraverso reply().
-        return reply(lambda: banking.movements(limit, reference))
+        def find_movements() -> str | TransferReceipt | StockReceipt:
+            """Cerca i movimenti o una ricevuta tra le operazioni del conto corrente."""
+            try:
+                return banking.movements(limit, reference)
+            except ReceiptUnavailable:
+                if reference and (receipt := investments.receipt(reference)) is not None:
+                    return receipt
+                raise
+
+        return reply(find_movements)
 
     @mcp_server.tool(annotations=read_only)
     def get_atm_fees(network: Literal["own", "other"] | None = None) -> Result:
@@ -204,11 +231,42 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # Il servizio usa Decimal; i saldi non cambiano.
         return reply(lambda: banking.exchange(base, quote, amount))
 
-    @mcp_server.tool(
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False
-        )
-    )
+    @mcp_server.tool(annotations=read_only)
+    def list_stocks() -> Result:
+        """Elenca le azioni acquistabili e i prezzi per azione nella demo."""
+        return reply(investments.catalogue)
+
+    def prepare_stock_order(stock: str, mode: StockOrderMode, amount: str) -> Result:
+        """Sostituisce il riepilogo in memoria con titolo e importo o quantità indicati.
+
+        Usa il titolo ricercabile per nome o simbolo e la modalità della richiesta.
+        Restituisce preventivo e riferimento, oppure un rifiuto. Non addebita il conto.
+        """
+        nonlocal pending
+        pending = None
+        try:
+            pending = investments.preview(secrets.token_hex(16), stock, mode, amount)
+        except BankError as exc:
+            return Result(ok=False, message=str(exc))
+        except sqlite3.Error:
+            return Result(ok=False, message="Database temporaneamente non disponibile.")
+        return Result(ok=True, message=pending.summary(), reference=pending.reference)
+
+    @mcp_server.tool(annotations=preview_only)
+    def preview_stock_budget(stock: StockName, budget_eur: Amount) -> Result:
+        """Calcola quante azioni acquistare con un importo in euro, per esempio 100€ in azioni.
+        Stock è il nome o simbolo dichiarato. Budget_eur è l'importo come stringa numerica."""
+        return prepare_stock_order(stock, "budget_eur", budget_eur)
+
+    @mcp_server.tool(annotations=preview_only)
+    def preview_stock_quantity(
+        stock: StockName, shares: Annotated[int, Field(gt=0, le=999_999_999)]
+    ) -> Result:
+        """Calcola il costo per un numero di azioni dichiarato, per esempio 5 azioni.
+        Stock è il nome o simbolo dichiarato. Shares è la quantità intera da comprare."""
+        return prepare_stock_order(stock, "shares", str(shares))
+
+    @mcp_server.tool(annotations=preview_only)
     def preview_transfer(
         iban: Annotated[str, Field(max_length=64)],
         beneficiary: Annotated[str, Field(max_length=80)],
@@ -252,13 +310,28 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         # la transazione e riconosce i riferimenti già registrati per evitare duplicati.
         # Questo tool non viene offerto al modello nel catalogo della conversazione.
         nonlocal pending
-        expected = hmac.digest(confirm_key.encode(), reference.encode(), "sha256").hex()
-        if not confirm_key or not secrets.compare_digest(authorization.encode(), expected.encode()):
+        if not authorized(reference, authorization):
             return Result(ok=False, message="Conferma non autorizzata.")
         proposal = None
-        if pending and pending.reference == reference:
+        if isinstance(pending, Transfer) and pending.reference == reference:
             proposal, pending = pending, None
         return reply(lambda: banking.execute(reference, proposal))
+
+    @mcp_server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+        )
+    )
+    def execute_stock_order(reference: Reference, authorization: str) -> Result:
+        """Registra l'acquisto del riferimento confermato con firma HMAC della sessione."""
+        # Consuma soltanto il riepilogo corrispondente; una ripetizione legge la ricevuta.
+        nonlocal pending
+        if not authorized(reference, authorization):
+            return Result(ok=False, message="Conferma non autorizzata.")
+        proposal = None
+        if isinstance(pending, StockOrder) and pending.reference == reference:
+            proposal, pending = pending, None
+        return reply(lambda: investments.execute(reference, proposal))
 
     return mcp_server
 

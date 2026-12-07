@@ -25,6 +25,45 @@ DEMO_MOVEMENTS = {
     "AC002": ("Bonifico da Elena Moretti · Rimborso cena", "Pagamento carta · Coop"),
 }
 DEMO_EUR_RATES = {"GBP": "0.86", "CHF": "0.94", "CAD": "1.50"}
+DEMO_STOCKS = [("AAPL", "Apple", 19_000), ("UCG", "UniCredit", 4_000), ("NVDA", "NVIDIA", 12_500)]
+
+
+def prepare_investments(connection: sqlite3.Connection) -> None:
+    """Crea il catalogo sintetico e il registro ordini nella transazione del chiamante.
+
+    Usa la connessione già aperta e la data dell'ultimo riferimento demo EUR/USD.
+    Conserva catalogo e ordini esistenti. Restituisce None; gli errori SQLite
+    si propagano al chiamante, che gestisce commit e rollback.
+    """
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS stocks (
+            symbol TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            price_cents INTEGER NOT NULL CHECK (price_cents > 0),
+            quoted_on TEXT NOT NULL
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS stock_orders (
+            reference TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id),
+            symbol TEXT NOT NULL REFERENCES stocks(symbol),
+            quantity_micros INTEGER NOT NULL CHECK (quantity_micros > 0),
+            price_cents INTEGER NOT NULL CHECK (price_cents > 0),
+            total_cents INTEGER NOT NULL CHECK (total_cents > 0),
+            movement_id INTEGER NOT NULL UNIQUE REFERENCES movements(id)
+        )"""
+    )
+    quoted_on = (
+        connection.execute(
+            "SELECT MAX(effective_on) FROM exchange_rates WHERE base = 'EUR' AND quote = 'USD'"
+        ).fetchone()[0]
+        or date.today().isoformat()
+    )
+    connection.executemany(
+        """INSERT INTO stocks VALUES (?, ?, ?, ?) ON CONFLICT (symbol) DO NOTHING""",
+        [(symbol, name, price, quoted_on) for symbol, name, price in DEMO_STOCKS],
+    )
 
 
 def prepare_exchange_rates(connection: sqlite3.Connection) -> None:
@@ -34,9 +73,12 @@ def prepare_exchange_rates(connection: sqlite3.Connection) -> None:
     Conserva le quotazioni già inserite. Restituisce None e lascia commit e rollback
     al chiamante; gli errori SQLite si propagano.
     """
-    effective_on = connection.execute(
-        "SELECT MAX(effective_on) FROM exchange_rates WHERE base = 'EUR' AND quote = 'USD'"
-    ).fetchone()[0] or date.today().isoformat()
+    effective_on = (
+        connection.execute(
+            "SELECT MAX(effective_on) FROM exchange_rates WHERE base = 'EUR' AND quote = 'USD'"
+        ).fetchone()[0]
+        or date.today().isoformat()
+    )
     connection.executemany(
         """INSERT INTO exchange_rates (base, quote, rate, effective_on, source)
            VALUES ('EUR', ?, ?, ?, 'Dataset sintetico')
@@ -75,7 +117,7 @@ def upgrade_database(path: Path) -> None:
     Parametri:
         path: percorso di una demo già esistente, da aggiornare senza reinizializzarla.
     Effetti:
-        Aggiunge IBAN, rubrica e cambi mancanti e aggiorna le vecchie causali dimostrative.
+        Aggiunge IBAN, rubrica, cambi e catalogo azioni mancanti e aggiorna le vecchie causali.
         Conserva saldi e operazioni registrate; la transazione annulla le modifiche
         in caso di errore. Restituisce None; può essere richiamata più volte.
     """
@@ -92,6 +134,7 @@ def upgrade_database(path: Path) -> None:
         )
         prepare_beneficiaries(connection)
         prepare_exchange_rates(connection)
+        prepare_investments(connection)
         for account, (credit, debit) in DEMO_MOVEMENTS.items():
             connection.executemany(
                 """UPDATE movements SET description = ? WHERE account_id = ?
@@ -201,6 +244,7 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         ],
     )
     prepare_exchange_rates(connection)
+    prepare_investments(connection)
     connection.executemany(
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",

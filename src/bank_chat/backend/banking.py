@@ -79,6 +79,10 @@ class RateUnavailable(BankError):
     """La coppia richiesta è valida ma nel dataset manca una quotazione."""
 
 
+class ReceiptUnavailable(BankError):
+    """Il conto corrente non ha una ricevuta di bonifico per il riferimento."""
+
+
 def decimal_amount(value: str) -> Decimal:
     """Converte un importo esplicito con al massimo due cifre decimali.
 
@@ -297,7 +301,9 @@ class Banking:
             if reference:
                 booked = sqlite.receipt(connection, account["id"], reference)
                 if booked is None:
-                    raise BankError("Ricevuta non disponibile per il conto della sessione.")
+                    raise ReceiptUnavailable(
+                        "Ricevuta non disponibile per il conto della sessione."
+                    )
                 return receipt_from_row(booked)
             movements = sqlite.recent_movements(connection, account["id"], limit)
         lines = [

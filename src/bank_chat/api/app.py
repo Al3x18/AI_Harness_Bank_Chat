@@ -358,7 +358,8 @@ def create_app(
             session.pending = result
         return result
 
-    @app.post("/api/transfer/decision")
+    @app.post("/api/transfer/decision", include_in_schema=False)
+    @app.post("/api/operations/decision")
     async def decide(body: Decision, session: Annotated[WebSession, Depends(same_chat)]) -> Turn:
         """Conferma o annulla il riepilogo conservato nella sessione.
 
@@ -397,7 +398,7 @@ def create_app(
         Restituisce:
             Turn con ricevuta o esito ancora incerto, senza inviare una nuova scrittura.
         Effetti:
-            Aggiorna l’ultima decisione conservata se il recupero conferma quel bonifico.
+            Aggiorna l’ultima decisione conservata se il recupero conferma l'operazione.
         """
         harness, _ = await session.ready
         result = await harness.recover_receipt(reference)

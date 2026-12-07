@@ -9,6 +9,7 @@ from conftest import DEMO_IBAN, KEY, session
 
 from bank_chat.backend.banking import valid_iban
 from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
+from bank_chat.backend.database.sqlite import connect
 from bank_chat.backend.mcp_server import Result
 
 
@@ -48,19 +49,78 @@ def test_profiles_balance_and_recent_movements_are_isolated(db_path: Path) -> No
             rows = await plus.call_tool("list_movements", {"limit": 1})
             assert "-8,00 EUR" in rows.structuredContent["message"]
             catalog = (await base.list_tools()).tools
-            assert len(catalog) == 11
+            assert len(catalog) == 15
             assert all(item.outputSchema is not None for item in catalog)
             for item in catalog:
                 hints = item.annotations
                 assert hints is not None and hints.openWorldHint is False
-                changes_state = item.name in {"preview_transfer", "execute_transfer"}
+                previews = {"preview_transfer", "preview_stock_budget", "preview_stock_quantity"}
+                changes_state = item.name in previews | {"execute_transfer", "execute_stock_order"}
                 assert hints.readOnlyHint is (not changes_state)
                 assert hints.destructiveHint is changes_state
-                assert hints.idempotentHint is (item.name != "preview_transfer")
+                assert hints.idempotentHint is (item.name not in previews)
             balance_tool = next(item for item in catalog if item.name == "get_balance")
             assert not balance_tool.inputSchema["properties"]
             invented = await plus.call_tool("non_esiste", {})
             assert invented.isError
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_order_authorization_and_rechecks(db_path: Path) -> None:
+    """Usa due sessioni MCP per verificare firma, isolamento e saldo alla conferma.
+
+    Riceve un database temporaneo già popolato. Registra un solo acquisto e
+    rifiuta l'altro dopo una variazione del saldo. Restituisce None.
+    """
+
+    async def check() -> None:
+        """Apre due sessioni sullo stesso conto e una sul conto Plus del database temporaneo."""
+        quantity = {"stock": "AAPL", "shares": 5}
+
+        async def convert(client, arguments: dict, key: str) -> Result:
+            """Ottiene un preventivo e tenta la conferma con la chiave indicata."""
+            preview = await client.call_tool("preview_stock_quantity", arguments)
+            reference = preview.structuredContent["reference"]
+            signature = hmac.digest(key.encode(), reference.encode(), "sha256").hex()
+            raw = await client.call_tool(
+                "execute_stock_order", {"reference": reference, "authorization": signature}
+            )
+            return Result.model_validate(raw.structuredContent)
+
+        async with (
+            session(db_path) as first,
+            session(db_path) as second,
+            session(db_path, "CL002") as plus,
+        ):
+            refused = await plus.call_tool(
+                "preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}
+            )
+            assert "Saldo insufficiente" in refused.structuredContent["message"]
+            preview = await first.call_tool("preview_stock_quantity", quantity)
+            reference = preview.structuredContent["reference"]
+            assert reference
+            assert not (await convert(second, quantity, "chiave errata")).ok
+            authorization = hmac.digest(KEY.encode(), reference.encode(), "sha256").hex()
+            args = {"reference": reference, "authorization": authorization}
+            foreign = await plus.call_tool("execute_stock_order", args)
+            assert not foreign.structuredContent["ok"]
+
+            booked = await convert(second, quantity, KEY)
+            assert booked.ok and "5 azioni" in booked.message
+            assert "300,00 EUR" in booked.message
+            receipt = await plus.call_tool(
+                "list_movements", {"reference": booked.receipt_reference}
+            )
+            assert not receipt.structuredContent["ok"]
+
+            failed = await first.call_tool("execute_stock_order", args)
+            assert not failed.structuredContent["ok"]
+            assert "Saldo insufficiente" in failed.structuredContent["message"]
+            with connect(db_path) as connection:
+                assert connection.execute("SELECT COUNT(*) FROM stock_orders").fetchone()[0] == 1
+                assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5
 
     asyncio.run(check())
 

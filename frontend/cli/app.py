@@ -12,8 +12,8 @@ from bank_chat.harness.session import DEMO_PROFILES, open_session
 
 HELP = (
     "Puoi consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
-    "assistenza e cambi.\n"
-    "Puoi anche preparare un bonifico in euro e decidere se confermarlo.\n"
+    "assistenza, cambi e azioni disponibili.\n"
+    "Puoi preparare e confermare bonifici e acquisti di azioni simulati.\n"
     "Comandi: /aiuto, /ricevuta <riferimento>, /esci."
 )
 
@@ -56,7 +56,8 @@ async def conversation(harness: Harness) -> None:
                 print(f"Assistente > {result.text}\n")
                 if result.pending_reference:
                     try:
-                        answer = input("Confermi il bonifico simulato? [s/N] > ")
+                        operation = "il bonifico" if result.transfer else "l’acquisto"
+                        answer = input(f"Confermi {operation} simulato? [s/N] > ")
                     except (EOFError, KeyboardInterrupt):
                         await harness.decide(result.pending_reference, confirmed=False)
                         raise
@@ -69,7 +70,7 @@ async def conversation(harness: Harness) -> None:
 async def application(args: argparse.Namespace) -> None:
     """Associa profilo, modello, log e trasporto alla stessa sessione."""
     settings = load_settings(args.config)
-    print("Banca Demo — ambiente universitario con conti e bonifici simulati.")
+    print("Banca Demo — ambiente universitario con dati e operazioni di prova.")
     customer = choose_profile()
     async with open_session(customer, args.db, args.logs, settings) as (harness, path):
         profile = await harness.profile()

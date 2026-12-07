@@ -14,7 +14,7 @@ import {
   Wallet,
 } from "lucide-react"
 
-import { TransferCard } from "@/components/transfer-card"
+import { StockOrderCard, TransferCard } from "@/components/transfer-card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
@@ -57,6 +57,7 @@ const suggestions = [
     icon: Repeat2,
   },
   { label: "La mia rubrica", text: "Mostrami la mia rubrica", icon: BookUser },
+  { label: "Azioni disponibili", text: "Quali azioni posso acquistare?", icon: List },
 ]
 
 const localDate = new Intl.DateTimeFormat("it-IT", { dateStyle: "long" })
@@ -187,7 +188,7 @@ function App() {
     setMessages((items) => [...items, entry("user", message)])
     try {
       const turn = await chatApi.send(chat.context, message)
-      if (turn.pending_reference && turn.transfer) {
+      if (turn.pending_reference) {
         setPending(turn)
       } else {
         setMessages((items) => [...items, entry("assistant", turn.text, turn)])
@@ -218,7 +219,7 @@ function App() {
       ) {
         setPending(null)
         const turn: Turn = {
-          text: "L’esito del bonifico è da verificare.",
+          text: "L’esito dell’operazione è da verificare.",
           status: "uncertain",
           receipt_reference: reference,
           pending_reference: null,
@@ -349,8 +350,8 @@ function App() {
                             cosa posso fare per te?
                           </h2>
                           <p>
-                            Chiedi informazioni sul tuo conto o prepara un
-                            bonifico simulato.
+                            Chiedi informazioni sul conto o simula un bonifico
+                            o un acquisto di azioni.
                           </p>
                         </section>
                       </MessageScrollerItem>
@@ -370,7 +371,7 @@ function App() {
                                 >
                                   <BubbleContent className="chat-text">
                                     {item.turn?.status === "uncertain"
-                                      ? "L’esito del bonifico è da verificare."
+                                      ? "L’esito dell’operazione è da verificare."
                                       : item.text}
                                   </BubbleContent>
                                 </Bubble>
@@ -400,13 +401,21 @@ function App() {
                           </Message>
                         </MessageScrollerItem>
                       ))}
-                      {pending?.transfer && (
+                      {pending?.pending_reference && (
                         <MessageScrollerItem messageId="pending">
-                          <TransferCard
-                            transfer={pending.transfer}
-                            busy={!!busy}
-                            onDecision={(choice) => void decide(choice)}
-                          />
+                          {pending.transfer ? (
+                            <TransferCard
+                              transfer={pending.transfer}
+                              busy={!!busy}
+                              onDecision={(choice) => void decide(choice)}
+                            />
+                          ) : (
+                            <StockOrderCard
+                              summary={pending.text}
+                              busy={!!busy}
+                              onDecision={(choice) => void decide(choice)}
+                            />
+                          )}
                         </MessageScrollerItem>
                       )}
                       {busy === "message" && (

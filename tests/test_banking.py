@@ -146,6 +146,8 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
     bank.execute(proposal.reference, proposal)
     with sqlite.connect(db_path, write=True) as connection:
         connection.execute("DROP TABLE beneficiaries")
+        connection.execute("DROP TABLE stock_orders")
+        connection.execute("DROP TABLE stocks")
         connection.execute("DELETE FROM exchange_rates WHERE quote <> 'USD'")
         connection.execute("DROP INDEX accounts_by_iban")
         connection.execute("ALTER TABLE accounts DROP COLUMN iban")
@@ -166,3 +168,4 @@ def test_upgrade_adds_contacts_without_changing_balances(db_path: Path) -> None:
         assert connection.execute("SELECT COUNT(DISTINCT iban) FROM accounts").fetchone()[0] == 2
         assert connection.execute("SELECT COUNT(*) FROM movements").fetchone()[0] == 5
         assert connection.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM stocks").fetchone()[0] == 3

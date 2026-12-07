@@ -20,13 +20,34 @@ const time = new Intl.DateTimeFormat("it-IT", {
   minute: "2-digit",
 })
 
-type TransferCardProps =
-  | {
-      transfer: Transfer
-      busy: boolean
-      onDecision: (confirmed: boolean) => void
-    }
-  | { receipt: TransferReceipt }
+type DecisionProps = {
+  busy: boolean
+  onDecision: (confirmed: boolean) => void
+}
+
+type TransferCardProps = ({ transfer: Transfer } & DecisionProps) | { receipt: TransferReceipt }
+
+function DecisionButtons({ busy, onDecision, label }: DecisionProps & { label: string }) {
+  return (
+    <CardFooter className="flex flex-wrap gap-2">
+      <Button size="lg" variant="outline" disabled={busy} onClick={() => onDecision(false)}>
+        Annulla
+      </Button>
+      <Button size="lg" disabled={busy} onClick={() => onDecision(true)}>
+        {label}
+      </Button>
+    </CardFooter>
+  )
+}
+
+export function StockOrderCard({ summary, ...decision }: { summary: string } & DecisionProps) {
+  return (
+    <Card className="transfer-card">
+      <CardContent className="chat-text">{summary}</CardContent>
+      <DecisionButtons {...decision} label="Conferma acquisto" />
+    </Card>
+  )
+}
 
 export function TransferCard(props: TransferCardProps) {
   const receipt = "receipt" in props ? props.receipt : null
@@ -100,23 +121,11 @@ export function TransferCard(props: TransferCardProps) {
           </dl>
         </CardFooter>
       ) : (
-        <CardFooter className="flex flex-wrap gap-2">
-          <Button
-            size="lg"
-            variant="outline"
-            disabled={props.busy}
-            onClick={() => props.onDecision(false)}
-          >
-            Annulla
-          </Button>
-          <Button
-            size="lg"
-            disabled={props.busy}
-            onClick={() => props.onDecision(true)}
-          >
-            Conferma bonifico
-          </Button>
-        </CardFooter>
+        <DecisionButtons
+          busy={props.busy}
+          onDecision={props.onDecision}
+          label="Conferma bonifico"
+        />
       )}
     </Card>
   )

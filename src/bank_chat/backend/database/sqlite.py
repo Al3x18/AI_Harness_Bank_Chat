@@ -175,6 +175,22 @@ def receipt(connection: sqlite3.Connection, account_id: str, reference: str) -> 
     ).fetchone()
 
 
+def debit(connection: sqlite3.Connection, account_id: str, total_cents: int) -> bool:
+    """Addebita il totale sul conto autorizzato se il saldo è sufficiente.
+
+    Usa la connessione e la transazione di scrittura del chiamante, il conto già
+    verificato e un totale positivo in centesimi. Restituisce True se il saldo
+    è stato aggiornato; un rifiuto lascia il saldo intatto. Gli errori si propagano.
+    """
+    return bool(
+        connection.execute(
+            """UPDATE accounts SET balance_cents = balance_cents - ?
+               WHERE id = ? AND balance_cents >= ?""",
+            (total_cents, account_id, total_cents),
+        ).rowcount
+    )
+
+
 def book_transfer(
     connection: sqlite3.Connection,
     account_id: str,
@@ -203,11 +219,7 @@ def book_transfer(
         il chiamante deve gestire atomicità e rollback per gli errori SQLite.
     """
     total = amount_cents + fee_cents
-    changed = connection.execute(
-        "UPDATE accounts SET balance_cents = balance_cents - ? WHERE id = ? AND balance_cents >= ?",
-        (total, account_id, total),
-    ).rowcount
-    if not changed:
+    if not debit(connection, account_id, total):
         return False
     connection.execute(
         """INSERT INTO transfers
@@ -220,5 +232,94 @@ def book_transfer(
                                   amount_cents)
            VALUES (?, ?, ?, ?, ?)""",
         (account_id, reference, booked_at, f"Bonifico a {beneficiary}", -total),
+    )
+    return True
+
+
+def stock_catalog_exists(connection: sqlite3.Connection) -> bool:
+    """Verifica se la connessione punta a una demo con il registro degli acquisti.
+
+    Restituisce True se la tabella degli ordini è presente. Non modifica il database.
+    """
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'stock_orders'"
+        ).fetchone()
+        is not None
+    )
+
+
+def stocks(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Legge tutte le quotazioni del catalogo demo dalla connessione già aperta.
+
+    Restituisce le righe ordinate per nome. Non accede a dati dei clienti.
+    """
+    return connection.execute("SELECT * FROM stocks ORDER BY name COLLATE NOCASE").fetchall()
+
+
+def stock(connection: sqlite3.Connection, identifier: str) -> sqlite3.Row | None:
+    """Cerca un titolo per nome o simbolo senza distinzione di maiuscole.
+
+    Usa la connessione del chiamante e restituisce la quotazione o None.
+    """
+    return connection.execute(
+        "SELECT * FROM stocks WHERE symbol = ? COLLATE NOCASE OR name = ? COLLATE NOCASE",
+        (identifier, identifier),
+    ).fetchone()
+
+
+def stock_receipt(
+    connection: sqlite3.Connection, account_id: str, reference: str
+) -> sqlite3.Row | None:
+    """Legge l'ordine per riferimento e il saldo del conto autorizzato.
+
+    Usa la connessione del chiamante. Restituisce la riga dell'acquisto del solo
+    conto indicato, con nome del titolo e saldo disponibile, oppure None.
+    """
+    return connection.execute(
+        """SELECT o.*, s.name, a.balance_cents FROM stock_orders AS o
+           JOIN stocks AS s ON s.symbol = o.symbol
+           JOIN accounts AS a ON a.id = o.account_id
+           WHERE o.account_id = ? AND o.reference = ?""",
+        (account_id, reference),
+    ).fetchone()
+
+
+def book_stock_order(
+    connection: sqlite3.Connection,
+    account_id: str,
+    reference: str,
+    symbol: str,
+    quantity_micros: int,
+    price_cents: int,
+    total_cents: int,
+    booked_at: str,
+) -> bool:
+    """Registra ordine, movimento e addebito nella transazione del chiamante.
+
+    Riceve conto e riferimento verificati, simbolo, quantità in milionesimi,
+    prezzo e totale in centesimi e orario ISO. Restituisce False se il saldo
+    non basta, True dopo le tre scritture. Gli errori si propagano per il rollback.
+    """
+    if not debit(connection, account_id, total_cents):
+        return False
+    movement = connection.execute(
+        """INSERT INTO movements (account_id, booked_at, description, amount_cents)
+           VALUES (?, ?, ?, ?)""",
+        (account_id, booked_at, f"Acquisto azioni · {symbol}", -total_cents),
+    )
+    connection.execute(
+        """INSERT INTO stock_orders
+           (reference, account_id, symbol, quantity_micros, price_cents, total_cents, movement_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            reference,
+            account_id,
+            symbol,
+            quantity_micros,
+            price_cents,
+            total_cents,
+            movement.lastrowid,
+        ),
     )
     return True

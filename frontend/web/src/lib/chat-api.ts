@@ -85,7 +85,7 @@ export const chatApi = {
     request<Turn>("/messages", "POST", { text }, context),
   decide: (context: string, reference: string, confirmed: boolean) =>
     request<Turn>(
-      "/transfer/decision",
+      "/operations/decision",
       "POST",
       { reference, confirmed },
       context

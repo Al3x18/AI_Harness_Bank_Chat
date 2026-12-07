@@ -13,7 +13,7 @@ from ollama import AsyncClient, ChatResponse
 from bank_chat.backend.database.seed import DEMO_ACCOUNT_IBANS
 from bank_chat.backend.database.sqlite import connect
 from bank_chat.harness.ai_model import ModelReply, OllamaModel, load_settings
-from bank_chat.harness.harness import Harness, logged, supplied_transfer_data
+from bank_chat.harness.harness import Harness, logged, supplied_stock_data, supplied_transfer_data
 
 REQUEST = f"Vorrei inviare un bonifico di 50 euro a Mario Rossi IBAN {DEMO_IBAN}"
 PROPOSAL = {"beneficiary": "Mario Rossi", "iban": DEMO_IBAN, "amount": "50"}
@@ -126,7 +126,7 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
         )
         async with session(db_path) as client:
             harness = Harness(model, client, KEY, logging.getLogger("test"))
-            assert "fuori ambito" in (await harness.run("Investi 50 euro in Apple")).text
+            assert "fuori ambito" in (await harness.run("Consigliami dove investire")).text
             assert "soltanto il conto" in (await harness.run("Saldo del conto AC002")).text
             preview = await harness.run(REQUEST.replace("50 euro", "50,00€"))
             assert preview.pending_reference
@@ -148,6 +148,47 @@ def test_model_classifies_requests_but_cannot_confirm(db_path: Path) -> None:
             )
             with connect(db_path) as db:
                 assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+@pytest.mark.parametrize(
+    ("text", "stock", "mode", "amount", "valid"),
+    [
+        ("Voglio 100€ in azioni Apple", "Apple", "budget_eur", "100", True),
+        ("Voglio spendere €100,50 in AAPL", "AAPL", "budget_eur", "100.50", True),
+        ("Voglio acquistare 5 azioni Apple", "Apple", "shares", "5", True),
+        ("Voglio 5 euro in azioni Apple", "Apple", "shares", "5", False),
+        ("Voglio 100 dollari in azioni Apple", "Apple", "budget_eur", "100", False),
+        ("Voglio 100€ in azioni Apple", "NVIDIA", "budget_eur", "100", False),
+        ("Voglio 100€ in azioni Apple", "Apple", "budget_eur", "10", False),
+        ("Voglio 100€ o 5 azioni Apple", "Apple", "budget_eur", "100", False),
+    ],
+)
+def test_stock_proposal_matches_user_data(
+    text: str, stock: str, mode: str, amount: str, valid: bool
+) -> None:
+    """Confronta testo e argomenti proposti con l'esito di validazione atteso."""
+    assert supplied_stock_data(text, stock, mode, amount) is valid
+
+
+@pytest.mark.use_case("UC09")
+def test_model_can_correct_stock_tool_choice(db_path: Path) -> None:
+    """Verifica che una proposta con unità errata torni al modello prima del preventivo."""
+
+    async def check() -> None:
+        """Usa due proposte simulate per una richiesta su un database demo temporaneo."""
+        model = Scripted(
+            proposal("preview_stock_quantity", {"stock": "Apple", "shares": 100}),
+            proposal("preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            turn = await harness.run("Voglio 100€ in azioni Apple")
+            assert turn.pending_reference and "0,526315 azioni" in turn.text
+            assert model.messages[-1][-2]["role"] == "tool"
+            assert model.messages[-1][-2]["tool_name"] == "preview_stock_quantity"
 
     asyncio.run(check())
 

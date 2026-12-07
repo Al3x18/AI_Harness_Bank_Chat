@@ -29,23 +29,29 @@ def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """
 
     async def complete(self: OllamaModel, messages: list[dict], tools: list[dict]) -> ModelReply:
-        """Propone il saldo o un bonifico sintetico a partire dalla domanda.
+        """Propone una chiamata di prova per la domanda corrente.
 
         Parametri:
             self: adattatore Ollama sostituito nel test; non viene chiamato il servizio locale.
             messages: messaggi dell’harness, di cui legge la domanda corrente.
             tools: catalogo consentito, controllato prima di restituire la proposta.
         Restituisce:
-            ModelReply per saldo o bonifico con dati prefissati. Il riconoscimento per parola
-            appartiene solo a questa simulazione e non al codice applicativo.
+            ModelReply con argomenti prefissati per ogni scenario della prova.
         """
         assert messages[-1]["role"] == "user"
-        if "bonifico" in messages[-1]["content"]:
+        question = messages[-1]["content"]
+        if "bonifico" in question:
             name = "preview_transfer"
             args = {"amount": "50", "beneficiary": "Mario Rossi", "iban": DEMO_IBAN}
+        elif question == "Quali azioni posso acquistare?":
+            name, args = "list_stocks", {}
+        elif question == "Voglio 100€ in azioni Apple":
+            name, args = "preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}
         else:
             name, args = "get_balance", {}
-        assert name in [item["function"]["name"] for item in tools]
+        available = {item["function"]["name"] for item in tools}
+        assert name in available
+        assert {"execute_stock_order", "execute_transfer"}.isdisjoint(available)
         return ModelReply(calls=[{"function": {"name": name, "arguments": args}}])
 
     monkeypatch.setattr(OllamaModel, "complete", complete)
@@ -155,6 +161,47 @@ def test_web_transfer_cancel_and_confirm_twice(web_client: TestClient, db_path: 
     assert result.json()["status"] == "uncertain"
     assert result.json()["receipt"] is None
     assert "Mario Rossi" not in result.json()["text"]
+
+
+@pytest.mark.use_case("UC09")
+def test_web_stock_order_cancel_confirm_and_recover(web_client: TestClient, db_path: Path) -> None:
+    """Verifica il catalogo e l'acquisto frazionario attraverso l'API e il server MCP.
+
+    Usa il client HTTP di test e il suo database temporaneo. Annulla la prima
+    proposta, conferma la seconda due volte e recupera la ricevuta per riferimento.
+    Restituisce None dopo aver controllato l'addebito e il movimento associato.
+    """
+    headers = start_chat(web_client, "CL001")
+    stocks = web_client.post(
+        "/api/messages", json={"text": "Quali azioni posso acquistare?"}, headers=headers
+    ).json()
+    assert "Apple (AAPL) · 190,00 EUR" in stocks["text"]
+    assert "UniCredit (UCG) · 40,00 EUR" in stocks["text"]
+    assert "NVIDIA (NVDA) · 125,00 EUR" in stocks["text"]
+
+    request = {"text": "Voglio 100€ in azioni Apple"}
+    preview = web_client.post("/api/messages", json=request, headers=headers).json()
+    assert preview["pending_reference"] and "0,526315 azioni" in preview["text"]
+    assert web_client.get("/api/session").json()["pending"] == preview
+    decision = {"reference": preview["pending_reference"], "confirmed": False}
+    path = "/api/operations/decision"
+    assert web_client.post(path, json=decision, headers=headers).json()["status"] == "cancelled"
+    with connect(db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM stock_orders").fetchone()[0] == 0
+
+    preview = web_client.post("/api/messages", json=request, headers=headers).json()
+    reference = preview["pending_reference"]
+    decision = {"reference": reference, "confirmed": True}
+    first = web_client.post(path, json=decision, headers=headers).json()
+    assert first["status"] == "booked" and "1150,00 EUR" in first["text"]
+    assert web_client.post(path, json=decision, headers=headers).json() == first
+    assert web_client.get(f"/api/receipts/{reference}", headers=headers).json() == first
+    with connect(db_path) as db:
+        orders = db.execute(
+            """SELECT symbol, quantity_micros, total_cents, amount_cents
+               FROM stock_orders JOIN movements ON movement_id = movements.id"""
+        ).fetchall()
+    assert [tuple(row) for row in orders] == [("AAPL", 526315, 10000, -10000)]
 
 
 @pytest.mark.use_case("UC06")

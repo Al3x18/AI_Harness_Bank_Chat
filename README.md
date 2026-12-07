@@ -1,6 +1,6 @@
 # AI Harness Bank Chat
 
-Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM e tassi di cambio. I dati sono sintetici. I bonifici simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
+Prototipo per una tesi triennale in Informatica. Un assistente per l’home banking permette di consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, tassi di cambio e prezzi delle azioni nel catalogo demo. I dati sono sintetici. Bonifici e acquisti di azioni simulati richiedono una conferma esplicita e la ricevuta mostra il saldo dopo l’addebito.
 
 La demo si usa da terminale o dal browser. Entrambe le interfacce usano lo stesso harness, che invoca gli strumenti bancari esposti da FastMCP. FastAPI serve la chat React e SQLite conserva i dati della demo.
 
@@ -77,7 +77,7 @@ Su Windows usare `py -3.12 fire-up.py --cli` o `py -3.12 fire-up.py --web-ui`.
 
 Lo script crea `.venv` se manca, installa le dipendenze della modalità scelta, scarica il modello configurato se assente e crea il database sintetico al primo avvio. `--cli` apre il prompt del cliente. `--web-ui` compila React e avvia il server su [http://127.0.0.1:8000](http://127.0.0.1:8000). Senza opzioni si avvia la chat web. `-h` mostra le opzioni.
 
-Ai lanci successivi vengono riutilizzati i dati già salvati, compresi saldi, movimenti e bonifici. Per uscire dalla CLI usare `/esci`. Per fermare il server web usare `Ctrl+C`.
+Ai lanci successivi vengono riutilizzati i dati già salvati. Per abilitare i nuovi cambi e il catalogo azioni in un database creato in precedenza, eseguire `bank-chat-seed --upgrade` nel venv. Per uscire dalla CLI usare `/esci`. Per fermare il server web usare `Ctrl+C`.
 
 ## Provare la demo
 
@@ -86,3 +86,5 @@ Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?
 Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione sono in `logs/`.
 
 Il dataset offre tassi sintetici tra euro e dollaro USA (USD), sterlina (GBP), franco svizzero (CHF) e dollaro canadese (CAD), in entrambi i versi.
+
+Per consultare il listino chiedere «Quali azioni posso acquistare?». Il catalogo include Apple, NVIDIA e UniCredit con prezzi sintetici in euro. «Voglio 100€ in azioni Apple» calcola la quantità frazionaria fino a sei decimali. «Voglio acquistare 5 azioni Apple» calcola il totale per cinque azioni. La simulazione addebita il totale in euro senza commissioni dopo la conferma. Con saldo insufficiente l’ordine viene rifiutato.
