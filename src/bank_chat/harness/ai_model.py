@@ -48,25 +48,30 @@ def load_settings(path: Path) -> ModelSettings:
 
 @dataclass(frozen=True)
 class ModelReply:
-    """Proposte di tool e informazioni sull’esecuzione, senza testo libero."""
+    """Proposte di tool, eventuale testo informativo e metadati dell’esecuzione."""
 
     calls: list[dict] = field(default_factory=list)
     input_tokens: int | None = None
     output_tokens: int | None = None
     truncated: bool = False
+    text: str = ""
 
 
 class Model(Protocol):
     """Contratto usato dall’harness anche nelle prove con un modello simulato."""
 
-    async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
+    async def complete(
+        self, messages: list[dict], tools: list[dict], *, response_schema: dict | None = None
+    ) -> ModelReply:
         """Produce una risposta che può includere proposte di chiamata.
 
         Parametri:
             messages: messaggi con ruolo e contenuto, inclusi istruzioni e contesto.
             tools: descrizioni e schemi degli strumenti che il modello può proporre.
+            response_schema: formato JSON facoltativo per una risposta testuale strutturata.
         Restituisce:
             ModelReply con chiamate proposte, conteggi dei token e stato di troncamento.
+            Una generazione informativa senza strumenti può restituire testo.
         Note:
             È un contratto: l’implementazione concreta deve comunicare con il modello.
             Una proposta non esegue lo strumento e non autorizza scritture.
@@ -93,15 +98,18 @@ class OllamaModel:
         self.settings = settings
         self.client = AsyncClient(host=str(settings.host), timeout=settings.timeout_seconds)
 
-    async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
+    async def complete(
+        self, messages: list[dict], tools: list[dict], *, response_schema: dict | None = None
+    ) -> ModelReply:
         """Invia un turno con gli strumenti e restituisce la risposta normalizzata.
 
         Parametri:
             messages: istruzioni, cronologia ammessa e richiesta corrente dell’harness.
             tools: catalogo delle funzioni consentite, con i relativi schemi JSON.
+            response_schema: vincolo facoltativo per la generazione informativa.
         Restituisce:
-            ModelReply con proposte di chiamata e metadati. Scarta il testo libero:
-            i dati bancari mostrati al cliente devono provenire dai tool MCP.
+            ModelReply con proposte di chiamata e metadati. Conserva il testo
+            solo nelle generazioni senza strumenti, come la guida alle funzioni.
         Errori:
             ModelError se Ollama non è raggiungibile, rifiuta la richiesta o manca
             il modello configurato. La funzione non invoca tool e non modifica il DB.
@@ -111,6 +119,7 @@ class OllamaModel:
                 model=self.settings.name,
                 messages=messages,
                 tools=tools,
+                format=response_schema,
                 stream=False,
                 options={
                     "temperature": self.settings.temperature,
@@ -134,6 +143,7 @@ class OllamaModel:
             input_tokens=response.prompt_eval_count,
             output_tokens=response.eval_count,
             truncated=response.done_reason == "length",
+            text=(response.message.content or "") if not tools else "",
         )
 
     async def close(self) -> None:

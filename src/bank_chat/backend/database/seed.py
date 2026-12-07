@@ -26,7 +26,8 @@ DEMO_MOVEMENTS = {
 }
 DEMO_EUR_RATES = {"GBP": "0.86", "CHF": "0.94", "CAD": "1.50"}
 DEMO_STOCKS = [("AAPL", "Apple", 19_000), ("UCG", "UniCredit", 4_000), ("NVDA", "NVIDIA", 12_500)]
-DEMO_PLUS_BALANCE_CENTS = 500_000
+DEMO_INITIAL_BALANCES = {"CL001": 125_000, "CL002": 500_000}
+DEMO_BASE_CARD_PAYMENT_CENTS = 5_000
 DEMO_PLUS_CARD_PAYMENT_CENTS = 800
 
 
@@ -207,13 +208,20 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         "INSERT INTO accounts (id, customer_id, plan_id, currency, balance_cents, iban) "
         "VALUES (?, ?, ?, ?, ?, ?)",
         [
-            ("AC001", "CL001", "BASE", "EUR", 125_000, DEMO_ACCOUNT_IBANS["AC001"]),
+            (
+                "AC001",
+                "CL001",
+                "BASE",
+                "EUR",
+                DEMO_INITIAL_BALANCES["CL001"],
+                DEMO_ACCOUNT_IBANS["AC001"],
+            ),
             (
                 "AC002",
                 "CL002",
                 "PLUS",
                 "EUR",
-                DEMO_PLUS_BALANCE_CENTS,
+                DEMO_INITIAL_BALANCES["CL002"],
                 DEMO_ACCOUNT_IBANS["AC002"],
             ),
         ],
@@ -259,13 +267,23 @@ def populate(connection: sqlite3.Connection, faker: Faker, today: date) -> None:
         """INSERT INTO movements (account_id, booked_at, description, amount_cents)
            VALUES (?, ?, ?, ?)""",
         [
-            ("AC001", f"{start}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][0], 130_000),
-            ("AC001", f"{today}T08:00:00+00:00", DEMO_MOVEMENTS["AC001"][1], -5000),
+            (
+                "AC001",
+                f"{start}T08:00:00+00:00",
+                DEMO_MOVEMENTS["AC001"][0],
+                DEMO_INITIAL_BALANCES["CL001"] + DEMO_BASE_CARD_PAYMENT_CENTS,
+            ),
+            (
+                "AC001",
+                f"{today}T08:00:00+00:00",
+                DEMO_MOVEMENTS["AC001"][1],
+                -DEMO_BASE_CARD_PAYMENT_CENTS,
+            ),
             (
                 "AC002",
                 f"{start}T08:00:00+00:00",
                 DEMO_MOVEMENTS["AC002"][0],
-                DEMO_PLUS_BALANCE_CENTS + DEMO_PLUS_CARD_PAYMENT_CENTS,
+                DEMO_INITIAL_BALANCES["CL002"] + DEMO_PLUS_CARD_PAYMENT_CENTS,
             ),
             (
                 "AC002",

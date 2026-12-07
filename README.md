@@ -81,6 +81,8 @@ Ai lanci successivi vengono riutilizzati i dati già salvati. Per abilitare i nu
 
 ## Provare la demo
 
+Nella chat web, la selezione del conto mostra saldo iniziale e commissioni per bonifici e prelievi presso altre banche. Il pulsante «Aiuto» invia una domanda al modello per ottenere una guida con esempi basati sugli strumenti MCP disponibili nella sessione.
+
 Selezionare il Conto Base. Per consultare i dati, provare «Quanto ho sul conto?», «Qual è il mio IBAN?» o «Mostrami la mia rubrica». Per provare una scrittura, chiedere «Fai un bonifico di 25 euro a Francesco Rossi» e controllare il riepilogo prima di confermare. Per un beneficiario fuori rubrica, indicare anche l’IBAN italiano completo.
 
 Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione sono in `logs/`.

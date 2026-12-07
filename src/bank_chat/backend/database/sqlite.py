@@ -56,6 +56,18 @@ def own_account(connection: sqlite3.Connection, customer_id: str) -> sqlite3.Row
     ).fetchone()
 
 
+def account_plan_id(connection: sqlite3.Connection, customer_id: str) -> str | None:
+    """Legge l'identificativo del piano associato a un profilo demo.
+
+    Usa il codice cliente sulla connessione in lettura del chiamante.
+    Restituisce il piano o None se manca il conto. La query legge solo il piano.
+    """
+    row = connection.execute(
+        "SELECT plan_id FROM accounts WHERE customer_id = ?", (customer_id,)
+    ).fetchone()
+    return row["plan_id"] if row is not None else None
+
+
 def beneficiaries(connection: sqlite3.Connection, customer_id: str) -> list[sqlite3.Row]:
     """Legge soltanto i beneficiari salvati dal cliente della sessione.
 

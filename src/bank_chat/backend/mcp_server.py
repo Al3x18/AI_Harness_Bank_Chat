@@ -211,7 +211,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=read_only)
     def get_atm_fees(network: Literal["own", "other"] | None = None) -> Result:
-        """Cerca commissioni di prelievo. own è ATM della banca, other di altre banche."""
+        """Consulta le commissioni per prelievi presso ATM della banca o di altre banche."""
         # Parametri:
         #     network: own per la rete della banca, other per altre banche, None per entrambe.
         # Uscita: Result con tariffe vigenti del piano del cliente e relative date.
@@ -220,7 +220,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=read_only)
     def get_bank_info(topic: Literal["assistenza", "orari"]) -> Result:
-        """Consulta i canali di assistenza oppure gli orari degli sportelli."""
+        """Consulta i canali di assistenza oppure gli orari degli sportelli della banca."""
         # Parametri:
         #     topic: argomento ammesso, assistenza oppure orari.
         # Uscita: Result con informazione comune, fonte e data di aggiornamento.
@@ -229,7 +229,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=read_only)
     def get_exchange_rate(base: Currency = "EUR", quote: Currency = "USD") -> Result:
-        """Mostra quante unità di quote equivalgono a una unità di base."""
+        """Mostra il tasso di cambio tra due valute, come da euro a dollari."""
         # Parametri:
         #     base: codice di tre lettere della valuta di partenza, EUR se omesso.
         #     quote: codice di tre lettere della valuta di arrivo, USD se omesso.
@@ -239,7 +239,8 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=read_only)
     def convert_currency(amount: Amount, base: Currency, quote: Currency) -> Result:
-        """Converte amount espresso nella valuta base verso la valuta quote."""
+        """Converte un importo dalla valuta base alla valuta di destinazione.
+        Esempio: «Converti 100 dollari in euro»."""
         # Parametri:
         #     amount: importo decimale come testo nella valuta di partenza.
         #     base: codice di tre lettere della valuta di partenza.
@@ -298,14 +299,14 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=preview_only)
     def preview_stock_budget(stock: StockName, budget_eur: Amount) -> Result:
-        """Calcola quante azioni acquistare con un importo in euro, per esempio 100€ in azioni.
+        """Prepara un acquisto per importo, per esempio «Voglio 100€ in azioni Apple».
         Stock è il nome o simbolo dichiarato. Budget_eur è l'importo come stringa numerica."""
         # Il servizio calcola sul listino la frazione acquistabile entro il budget.
         return prepare_stock_order(stock, "budget_eur", budget_eur)
 
     @mcp_server.tool(annotations=preview_only)
     def preview_stock_quantity(stock: StockName, shares: WholeShares) -> Result:
-        """Calcola il costo per un numero di azioni dichiarato, per esempio 5 azioni.
+        """Prepara un acquisto per quantità, per esempio «Compra 5 azioni Apple».
         Stock è il nome o simbolo dichiarato. Shares è la quantità intera da comprare."""
         # La quantità del cliente è fissa. Il servizio ricava il totale dalla quotazione.
         return prepare_stock_order(stock, "shares", str(shares))
@@ -332,7 +333,8 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         beneficiary: Annotated[str, Field(max_length=80)],
         amount: Amount,
     ) -> Result:
-        """Prepara il riepilogo di un bonifico in EUR con dati dichiarati dal cliente."""
+        """Prepara un bonifico in EUR, per esempio «Fai un bonifico di 25 euro a Mario Rossi».
+        Usa il nome dichiarato e, per un beneficiario fuori rubrica, l'IBAN italiano completo."""
         # Parametri:
         #     iban: destinazione italiana completa da validare.
         #     beneficiary: nome del destinatario dichiarato dal cliente.

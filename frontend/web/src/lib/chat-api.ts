@@ -4,6 +4,14 @@ export type Chat = {
   context: string
 }
 
+export type ProfileOption = {
+  id: string
+  name: string
+  starting_balance_cents: number
+  transfer_fee_cents: number | null
+  other_atm_fee_cents: number | null
+}
+
 type TransferAmounts = {
   account: string
   beneficiary: string
@@ -76,7 +84,7 @@ async function request<T>(
 }
 
 export const chatApi = {
-  profiles: () => request<Record<string, string>>("/profiles"),
+  profiles: () => request<ProfileOption[]>("/profile-options"),
   open: (profile: string) => request<Chat>("/session", "POST", { profile }),
   session: () =>
     request<{ chat: Chat; pending: Turn | null; decision: Turn | null }>(

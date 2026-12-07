@@ -203,7 +203,21 @@ button:not(:disabled) { cursor: pointer; }
 .profile-inner { display: flex; width: min(100%, 25rem); flex-direction: column; align-items: flex-start; }
 .profile-inner > [role="alert"] { margin-top: 1rem; }
 .profile-options { display: flex; width: 100%; flex-direction: column; gap: .6rem; margin-top: 1.5rem; }
-.profile-options .profile-option { min-height: 3.45rem; justify-content: flex-start; font-size: .95rem; padding-inline: 1rem; }
+.profile-options .profile-option {
+  height: auto;
+  min-height: 3.45rem;
+  justify-content: flex-start;
+  font-size: .95rem;
+  padding: .8rem 1rem;
+}
+.profile-option-copy { display: grid; min-width: 0; gap: .15rem; text-align: left; }
+.profile-option-subtitle {
+  display: grid;
+  color: var(--muted-foreground);
+  font-size: .78rem;
+  line-height: 1.5;
+  white-space: normal;
+}
 .profile-option [data-icon="inline-end"] { margin-left: auto; }
 
 @media (max-width: 767px) {

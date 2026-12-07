@@ -8,6 +8,7 @@ import {
   BadgeCheck,
   Banknote,
   CreditCard,
+  CircleHelp,
   Landmark,
   List,
   Repeat2,
@@ -37,9 +38,10 @@ import {
   useMessageScroller,
 } from "@/components/ui/message-scroller"
 import { Spinner } from "@/components/ui/spinner"
-import { ApiError, chatApi, type Chat, type Turn } from "@/lib/chat-api"
+import { ApiError, chatApi, type Chat, type ProfileOption, type Turn } from "@/lib/chat-api"
 
 const suggestions = [
+  { label: "Aiuto", text: "Cosa puoi fare in questa chat?", icon: CircleHelp },
   { label: "Saldo disponibile", text: "Quanto ho sul conto?", icon: Wallet },
   {
     label: "Ultimi movimenti",
@@ -63,7 +65,17 @@ const suggestions = [
 
 const localDate = new Intl.DateTimeFormat("it-IT", { dateStyle: "long" })
 const localTime = new Intl.DateTimeFormat("it-IT", { timeStyle: "short" })
+const euro = new Intl.NumberFormat("it-IT", {
+  style: "currency",
+  currency: "EUR",
+  minimumFractionDigits: 0,
+  useGrouping: "always",
+})
+const feeEuro = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" })
 
+function displayFee(cents: number | null) {
+  return cents === null ? "—" : feeEuro.format(cents / 100)
+}
 type Entry = {
   id: string
   role: "user" | "assistant"
@@ -94,7 +106,7 @@ function ScrollToLatest({ sentMessageId }: { sentMessageId?: string }) {
 
 function App() {
   const [chat, setChat] = useState<Chat | null>(null)
-  const [profiles, setProfiles] = useState<[string, string][]>([])
+  const [profiles, setProfiles] = useState<ProfileOption[]>([])
   const [messages, setMessages] = useState<Entry[]>([])
   const [pending, setPending] = useState<Turn | null>(null)
   const [draft, setDraft] = useState("")
@@ -110,7 +122,7 @@ function App() {
       try {
         const options = await chatApi.profiles()
         if (!active) return
-        setProfiles(Object.entries(options))
+        setProfiles(options)
         const restored = await chatApi.session()
         if (active) {
           setChat(restored.chat)
@@ -516,20 +528,31 @@ function App() {
                 </p>
               ) : (
                 <div className="profile-options">
-                  {profiles.map(([id, name], index) => (
+                  {profiles.map((profile, index) => (
                     <Button
-                      key={id}
+                      key={profile.id}
                       variant="outline"
                       className="profile-option"
                       disabled={!!busy}
-                      onClick={() => void openProfile(id)}
+                      onClick={() => void openProfile(profile.id)}
                     >
                       {index === 0 ? (
                         <Wallet data-icon="inline-start" />
                       ) : (
                         <BadgeCheck data-icon="inline-start" />
                       )}
-                      {name}
+                      <span className="profile-option-copy">
+                        <strong>{profile.name}</strong>
+                        <span className="profile-option-subtitle">
+                          <span>
+                            Saldo iniziale {euro.format(profile.starting_balance_cents / 100)}
+                          </span>
+                          <span>
+                            Bonifico {displayFee(profile.transfer_fee_cents)}
+                            {" · "}ATM altre banche {displayFee(profile.other_atm_fee_cents)}
+                          </span>
+                        </span>
+                      </span>
                       {busy ? (
                         <Spinner data-icon="inline-end" />
                       ) : (

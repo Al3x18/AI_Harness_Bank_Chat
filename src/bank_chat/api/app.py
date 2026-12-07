@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import logging
 import secrets
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -18,7 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints
 
 from bank_chat.backend.banking import Profile
-from bank_chat.backend.database.sqlite import DEFAULT_DB
+from bank_chat.backend.database.seed import DEMO_INITIAL_BALANCES
+from bank_chat.backend.database.sqlite import DEFAULT_DB, account_plan_id, active_fees, connect
 from bank_chat.backend.mcp_server import Reference
 from bank_chat.harness.ai_model import ModelSettings, load_settings
 from bank_chat.harness.harness import Harness, Turn
@@ -35,6 +37,16 @@ class OpenChat(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     profile: str
+
+
+class ProfileOption(BaseModel):
+    """Dati pubblici della demo per confrontare i profili prima di selezionarli."""
+
+    id: str
+    name: str
+    starting_balance_cents: int
+    transfer_fee_cents: int | None
+    other_atm_fee_cents: int | None
 
 
 class Message(BaseModel):
@@ -267,6 +279,48 @@ def create_app(
         serializzato in JSON per la selezione iniziale. Non legge saldi o altri dati privati.
         """
         return DEMO_PROFILES
+
+    @app.get("/api/profile-options")
+    def profile_options() -> list[ProfileOption]:
+        """Espone saldo iniziale del seed e tariffe vigenti dei profili demo.
+
+        Non riceve parametri né richiede una sessione. Legge il piano e le
+        tariffe dal database configurato, senza consultare il saldo disponibile.
+        Restituisce le opzioni della schermata iniziale oppure HTTP 503 se
+        il database non è accessibile.
+        """
+        today = datetime.now(UTC).date().isoformat()
+        options = []
+        try:
+            with connect(db) as connection:
+                for customer_id, name in DEMO_PROFILES.items():
+                    plan_id = account_plan_id(connection, customer_id)
+                    if plan_id is None:
+                        continue
+                    transfer = active_fees(connection, plan_id, "transfer", today)
+                    atm = active_fees(connection, plan_id, "atm", today)
+                    options.append(
+                        ProfileOption(
+                            id=customer_id,
+                            name=name,
+                            starting_balance_cents=DEMO_INITIAL_BALANCES[customer_id],
+                            transfer_fee_cents=next(
+                                (
+                                    fee["amount_cents"]
+                                    for fee in transfer
+                                    if fee["network"] == "online"
+                                ),
+                                None,
+                            ),
+                            other_atm_fee_cents=next(
+                                (fee["amount_cents"] for fee in atm if fee["network"] == "other"),
+                                None,
+                            ),
+                        )
+                    )
+        except sqlite3.Error as exc:
+            raise HTTPException(503, "Database della demo non disponibile.") from exc
+        return options
 
     @app.post("/api/session", status_code=201)
     async def start(body: OpenChat, request: Request, response: Response) -> ChatInfo:

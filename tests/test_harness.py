@@ -47,12 +47,15 @@ class Scripted:
         self.messages: list[list[dict]] = []
         self.tools: list[list[dict]] = []
 
-    async def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
+    async def complete(
+        self, messages: list[dict], tools: list[dict], *, response_schema: dict | None = None
+    ) -> ModelReply:
         """Restituisce la risposta successiva del copione.
 
         Parametri:
             messages: messaggi preparati dall’harness, conservati per le asserzioni.
             tools: catalogo mostrato al modello, conservato per verificarne il contenuto.
+            response_schema: eventuale formato richiesto per una guida informativa.
         Restituisce:
             La successiva ModelReply del copione; la sequenza deve coprire tutte le chiamate.
             Registra le richieste in memoria senza usare il modello locale.
@@ -734,7 +737,7 @@ def test_model_uses_mcp_for_account_iban_and_keeps_it_out_of_history_and_logs(
                 ModelReply(),
                 iban_call,
                 proposal("clarify_request", {"reason": "other_account"}),
-                proposal("clarify_request", {"reason": "help"}),
+                proposal("clarify_request", {"reason": "greeting"}),
             )
             plus_model = Scripted(iban_call, iban_call, iban_call)
             first = Harness(model, base, KEY, logging.getLogger("test"))

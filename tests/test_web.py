@@ -1,5 +1,6 @@
 """Verifica che l’API web riusi il flusso MCP e isoli conto e conferme."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -28,19 +29,50 @@ def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         Il contesto avvia e chiude le risorse dell’app; solo il modello è simulato.
     """
 
-    async def complete(self: OllamaModel, messages: list[dict], tools: list[dict]) -> ModelReply:
+    async def complete(
+        self: OllamaModel,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        response_schema: dict | None = None,
+    ) -> ModelReply:
         """Propone una chiamata di prova per la domanda corrente.
 
         Parametri:
             self: adattatore Ollama sostituito nel test; non viene chiamato il servizio locale.
             messages: messaggi dell’harness, di cui legge la domanda corrente.
             tools: catalogo consentito, controllato prima di restituire la proposta.
+            response_schema: formato da rispettare nella risposta di aiuto simulata.
         Restituisce:
             ModelReply con argomenti prefissati per ogni scenario della prova.
         """
         assert messages[-1]["role"] == "user"
         question = messages[-1]["content"]
-        if "bonifico" in question:
+        if not tools:
+            assert question.startswith("Cosa puoi fare in questa chat?\n")
+            assert len(messages) == 2 and messages[0]["role"] == "system"
+            guide_context = question
+            assert "execute_stock_order" not in guide_context and "get_profile" not in guide_context
+            assert response_schema is not None
+            keys = response_schema["required"]
+            descriptions = [
+                line.partition(". ")[2]
+                for line in guide_context.splitlines()
+                if line.partition(". ")[0].isdigit()
+            ]
+            assert len(descriptions) == sum(key.isdigit() for key in keys)
+            guide = {
+                str(index): f"Esempio generato per {desc}"
+                for index, desc in enumerate(descriptions, start=1)
+            }
+            if "conferma" in keys:
+                guide["conferma"] = (
+                    "Per la simulazione, usa i pulsanti Conferma e Annulla del riepilogo."
+                )
+            return ModelReply(text=json.dumps(guide))
+        if question == "Cosa puoi fare in questa chat?":
+            name, args = "clarify_request", {"reason": "help"}
+        elif "bonifico" in question:
             name = "preview_transfer"
             args = {"amount": "50", "beneficiary": "Mario Rossi", "iban": DEMO_IBAN}
         elif question == "Quali azioni posso acquistare?":
@@ -77,6 +109,52 @@ def start_chat(client: TestClient, profile: str) -> dict[str, str]:
     assert response.status_code == 201
     assert "HttpOnly" in response.headers["set-cookie"]
     return {"X-Chat-Context": response.json()["context"]}
+
+
+@pytest.mark.use_case("UC01")
+def test_profile_options_show_initial_balances_and_active_fees(
+    web_client: TestClient, db_path: Path
+) -> None:
+    """Confronta i profili pubblici usando saldi del seed e tariffe del database temporaneo."""
+    with connect(db_path, write=True) as db:
+        db.execute("UPDATE accounts SET balance_cents = 12 WHERE id = 'AC002'")
+        db.execute(
+            """UPDATE fees SET amount_cents = 75
+               WHERE plan_id = 'PLUS' AND operation = 'atm' AND network = 'other'"""
+        )
+    response = web_client.get("/api/profile-options")
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": "CL001",
+            "name": "Conto Base",
+            "starting_balance_cents": 125_000,
+            "transfer_fee_cents": 100,
+            "other_atm_fee_cents": 150,
+        },
+        {
+            "id": "CL002",
+            "name": "Conto Plus",
+            "starting_balance_cents": 500_000,
+            "transfer_fee_cents": 0,
+            "other_atm_fee_cents": 75,
+        },
+    ]
+
+
+def test_quick_help_returns_the_model_guide(web_client: TestClient) -> None:
+    """Invia la domanda del pulsante all'API e verifica il testo generato dal modello simulato."""
+    headers = start_chat(web_client, "CL001")
+    response = web_client.post(
+        "/api/messages", json={"text": "Cosa puoi fare in questa chat?"}, headers=headers
+    )
+    assert response.status_code == 200
+    lines = response.json()["text"].splitlines()
+    assert any("saldo del cliente" in line for line in lines)
+    assert any("vendita per controvalore" in line for line in lines)
+    assert lines[-1] == "Per la simulazione, usa i pulsanti Conferma e Annulla del riepilogo."
+    assert sum(line.startswith("• ") for line in lines) == 15
+    assert response.json()["pending_reference"] is None
 
 
 @pytest.mark.use_case("UC01")
