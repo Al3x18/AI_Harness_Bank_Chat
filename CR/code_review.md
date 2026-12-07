@@ -1,6 +1,6 @@
 # Guida allo studio del codice di AI Harness Bank Chat
 
-La guida descrive i sorgenti in `src/bank_chat/`. Il progetto simula un assistente di home banking per due profili sintetici. Il cliente può consultare saldo, IBAN, movimenti, rubrica, condizioni della banca e cambi, oppure preparare e confermare un bonifico simulato. Gli esempi con saldi iniziali si riferiscono a un database appena generato.
+La guida descrive i sorgenti in `src/bank_chat/`. Il progetto simula un assistente di home banking per due profili sintetici. Il cliente può consultare conto, rubrica, condizioni, cambi, listino e portafoglio, oppure preparare e confermare un bonifico, un acquisto o una vendita di azioni. Gli esempi con saldi iniziali si riferiscono a un database appena generato.
 
 L’API Python rientra nella guida perché è in `src`. La cartella `frontend/`, con React e CLI, è fuori dal perimetro. I due punti d’ingresso vengono citati dove serve a capire chi invoca il codice Python.
 
@@ -15,7 +15,7 @@ L’API Python rientra nella guida perché è in `src`. La cartella `frontend/`,
 7. [Schema SQLite e query](#database)
 8. [Generazione e aggiornamento del database](#seed)
 9. [API HTTP e sessioni web](#api)
-10. [Tre flussi seguiti dall’inizio alla fine](#flussi)
+10. [Quattro flussi seguiti dall’inizio alla fine](#flussi)
 11. [Leggere i log e riprodurre le prove](#verifica)
 
 <a id="architettura"></a>
@@ -111,31 +111,33 @@ I valori vengono caricati all’avvio. Il cambio di `name` seleziona un altro mo
 
 ### Dal client HTTP a `ModelReply`
 
-`Model` è il contratto con il metodo asincrono `complete(messages, tools)`. `OllamaModel.__init__()` crea un `AsyncClient`. `complete()` gli invia il modello, i messaggi, gli schemi dei tool e le opzioni del TOML con `stream=False`. Poi restituisce una `ModelReply` con questi campi:
+`Model` è il contratto con il metodo asincrono `complete(messages, tools, *, response_schema=None)`. `OllamaModel.__init__()` crea un `AsyncClient`. `complete()` gli invia il modello, i messaggi, gli schemi dei tool e le opzioni del TOML con `stream=False`. Poi restituisce una `ModelReply` con questi campi:
 
 - `calls` contiene le tool call convertite in dizionari con `model_dump()`.
 - `input_tokens` e `output_tokens` riportano i conteggi forniti da Ollama, se presenti.
 - `truncated` diventa vero quando Ollama restituisce `done_reason == "length"`.
+- `text` conserva la generazione informativa quando il modello non riceve strumenti invocabili, come per la guida.
 
-Se il servizio risponde 404, `ModelError` suggerisce il comando per scaricare il modello configurato. Gli altri errori HTTP producono un messaggio con il codice restituito. Gli errori di connessione e timeout producono il messaggio che invita a verificare l’avvio di Ollama. `close()` rilascia il client HTTP. Il ciclo dell’harness usa `calls` e gli indicatori di esecuzione. L’adattatore scarta il testo libero del modello. Il ciclo costruisce la risposta finale dai risultati dei tool o dai propri messaggi; una risposta senza tool determina un nuovo tentativo limitato. [Sorgente dell’adattatore](../src/bank_chat/harness/ai_model.py)
+Se il servizio risponde 404, `ModelError` suggerisce il comando per scaricare il modello configurato. Gli altri errori HTTP producono un messaggio con il codice restituito. Gli errori di connessione e timeout producono il messaggio che invita a verificare l’avvio di Ollama. `close()` rilascia il client HTTP. Il ciclo ordinario usa le proposte in `calls` e forma la risposta dai risultati dei tool o dai messaggi applicativi. Una risposta senza proposta può determinare un nuovo tentativo entro i limiti del ciclo. [Sorgente dell’adattatore](../src/bank_chat/harness/ai_model.py)
 
 <a id="harness"></a>
 ## 4. Harness e ciclo agentico
 
-`Harness.__init__()` riceve modello, client MCP già inizializzato, chiave di conferma e logger. Li usa insieme a tre elementi di stato:
+`Harness.__init__()` riceve modello, client MCP già inizializzato, chiave di conferma e logger. Conserva lo stato della conversazione nella sessione.
 
 | Attributo | Uso |
 | --- | --- |
-| `history` | Gli ultimi quattro messaggi mantenuti dall’harness, fino a due coppie domanda-risposta. Servono per richieste collegate, ad esempio una conversione dopo una domanda sul cambio. |
-| `pending_reference` | Riferimento dell’unico riepilogo in attesa di una decisione per questa sessione. I dati operativi della proposta risiedono nel processo MCP. |
-| `last_submitted` | Ultimo riferimento di cui l’harness ha tentato la scrittura. Una conferma ripetuta per quel riferimento avvia una lettura della ricevuta. |
+| `history` | Fino a quattro coppie domanda-risposta di consultazioni ammesse alla memoria. |
+| `stock_draft` | Fino a due scambi pertinenti a un ordine azionario in fase di chiarimento. |
+| `pending` | `Turn` in attesa di una decisione, con il riferimento e i dati per presentare l’anteprima. La proposta operativa risiede nel processo MCP. |
+| `last_submission` | Riferimento inviato in scrittura ed eventuale esito definitivo. Una conferma ripetuta recupera l’esito o cerca la ricevuta se l’esito è ancora incerto. |
 
-Il risultato pubblico `Turn` contiene sempre `text`. Un riepilogo da confermare ha `pending_reference` e `transfer` (`TransferDetails`), con `status="reply"`. Una ricevuta ha `receipt_reference`, `receipt` e `status="booked"`. Gli altri stati espliciti sono `cancelled`, `rejected` e `uncertain`. Anche un messaggio di errore ricevuto durante una lettura o una preparazione può avere `status="reply"`. `preview_turn()` converte la risposta di preparazione. `receipt_turn()` converte quella di scrittura o di recupero.
+Il risultato pubblico `Turn` contiene sempre `text`. Un riepilogo ha `pending_reference` e i dati in `transfer` oppure `stock_order` con `stock_side`, con `status="reply"`. Una ricevuta ha `receipt_reference` e `status="booked"`. Per il bonifico compila anche `receipt`. Gli altri stati espliciti sono `cancelled`, `rejected` e `uncertain`. Un errore durante una lettura o un’anteprima può avere `status="reply"`. `preview_turn()` converte l’anteprima e `receipt_turn()` converte la risposta di scrittura o recupero.
 
 ### 4.1 Da `run()` a `respond()`
 
-1. `run(question)` registra la richiesta in forma filtrata e misura la durata. Se è già pendente un bonifico, lo annulla prima di elaborare il nuovo messaggio.
-2. `respond()` controlla la lunghezza della domanda e scopre gli strumenti con `mcp.list_tools()`. Dall’elenco pubblicato da MCP ricava il catalogo consentito alla chat, con nomi, descrizioni e schemi degli argomenti. `get_profile` è usato per il saluto e `execute_transfer` per la decisione esplicita.
+1. `run(question)` registra la richiesta in forma filtrata e misura la durata. Se esiste già una proposta, la annulla prima di elaborare il nuovo messaggio.
+2. `respond()` controlla la lunghezza della domanda e scopre gli strumenti con `mcp.list_tools()`. Dall’elenco ricava i 15 tool offerti al modello. `get_profile` è riservato al saluto, mentre `execute_transfer` ed `execute_stock_order` sono riservati alla conferma.
 3. Al catalogo aggiunge `clarify_request` per i chiarimenti. Se la rubrica è disponibile, rende l’IBAN facoltativo nella descrizione di `preview_transfer` inviata al modello. La chiamata effettiva a MCP include sempre l’IBAN, ricavato dalla richiesta o dalla rubrica.
 4. `cycle()` invia la domanda, il prompt, la cronologia e il catalogo al modello. Il modello interpreta la frase, sceglie lo strumento e propone i parametri. `respond()` conserva l’eventuale riferimento da confermare.
 
@@ -149,13 +151,13 @@ Il ciclo accetta soltanto i nomi presenti nel catalogo del turno e valida gli ar
 
 Una chiamata a `clarify_request` produce un messaggio italiano scelto in base al motivo proposto. Se il modello restituisce soltanto testo, il ciclo richiede una proposta di tool. Quando un tool MCP restituisce un risultato, l’harness usa il testo del backend o passa all’interfaccia l’eventuale riepilogo o ricevuta strutturata.
 
-L’harness conserva le ultime due coppie domanda-risposta delle sole consultazioni ammesse alla memoria, per esempio cambio e conversione. IBAN, rubrica, movimenti e riepiloghi di bonifico restano fuori dalla cronologia. I log conservano le richieste, i passaggi del modello, la validazione e le chiamate eseguite con i dati identificativi filtrati.
+L’harness conserva fino a quattro coppie domanda-risposta delle consultazioni ammesse, tra cui cambi e listino. IBAN, rubrica, movimenti e riepiloghi restano fuori dalla cronologia. Il motivo `help` in `clarify_request` attiva la generazione della guida a partire dal catalogo. I log registrano richieste, passaggi del modello, validazione e tool eseguiti con i dati identificativi filtrati.
 
 ### 4.4 `call_tool()`, decisione e recupero
 
 `call_tool()` passa nome e argomenti a `ClientSession.call_tool()` e legge `structuredContent`. Se MCP segnala `isError=true`, scarta il contenuto grezzo e restituisce `None`; lo stesso avviene se il risultato strutturato non è valido. Con `isError=false` legge invece `Result.ok` per distinguere successo e rifiuto bancario. Un `Result(ok=False, ...)` è una risposta MCP ricevuta e valida con un esito bancario negativo. Gli errori di trasporto, timeout e chiusura della connessione risalgono al chiamante. Durante una normale domanda `respond()` li traduce in un messaggio di indisponibilità.
 
-`decide(reference, confirmed=...)` riceve una decisione esplicita per un riferimento. Se la conferma riguarda `last_submitted`, passa a `recover_receipt()`. Negli altri casi richiede una corrispondenza con `pending_reference` e lo azzera prima di procedere. Con `confirmed=False` ritorna `cancelled` senza chiamare il tool di scrittura. Con `confirmed=True` salva `last_submitted`, genera un codice HMAC-SHA256 sul riferimento con la chiave di sessione e chiama `execute_transfer`. Il modello resta fuori da questa fase. Un rifiuto bancario riconosciuto produce `rejected`.
+`decide(reference, confirmed=...)` riceve una decisione esplicita per un riferimento. Una conferma ripetuta restituisce l’esito in `last_submission` o cerca la ricevuta se l’esito manca. Una nuova decisione richiede una corrispondenza con il riferimento pendente. L’annullamento restituisce `cancelled`. Una conferma genera un HMAC-SHA256 sul riferimento con la chiave della sessione e chiama il tool di scrittura coerente con la proposta. Questa fase è applicativa ed esclude il modello. Un rifiuto definitivo produce `rejected`.
 
 Se il risultato della scrittura non è leggibile o il trasporto si interrompe, `recover_receipt()` chiama `list_movements` con `reference`. Una ricevuta trovata dà `booked`. Se la consultazione fallisce o manca una ricevuta leggibile, il turno è `uncertain` e include il riferimento. Questa procedura evita di mandare una seconda scrittura quando si ignora l’esito della prima. Il [sorgente di `Harness`](../src/bank_chat/harness/harness.py) contiene tutto il ciclo e le funzioni di supporto.
 
@@ -175,12 +177,16 @@ Se il risultato della scrittura non è leggibile o il trasporto si interrompe, `
 | `get_bank_info` | `assistenza` o `orari` | Legge dal catalogo testo, fonte e ultima data di aggiornamento. |
 | `get_exchange_rate` | `base` e `quote`, per impostazione iniziale `EUR` e `USD` | Mostra l’ultimo tasso disponibile per la coppia. |
 | `convert_currency` | `amount`, `base`, `quote` | Calcola la conversione usando il tasso conservato. |
+| `list_stocks` e `list_stock_positions` | Nessuno | Leggono rispettivamente listino e posizioni del conto. |
+| `preview_stock_budget` e `preview_stock_quantity` | Titolo e budget in euro o quantità intera | Controllano i fondi e preparano un acquisto con riepilogo strutturato. |
+| `preview_stock_sale_amount` e `preview_stock_sale_quantity` | Titolo e controvalore in euro o quantità anche frazionaria | Controllano i titoli disponibili e preparano una vendita con riepilogo strutturato. |
 | `preview_transfer` | `iban` fino a 64 caratteri prima della normalizzazione, `beneficiary` fino a 80, `amount` | Legge conto, commissione e saldo. Sostituisce la proposta in memoria e restituisce riepilogo, scadenza e riferimento casuale. |
 | `execute_transfer` | `reference` e `authorization` | Valida la conferma e chiama la transazione bancaria con i dati già conservati. Restituisce una ricevuta o un esito di rifiuto. |
+| `execute_stock_order` | `reference` e `authorization` | Valida la conferma e registra ordine, movimento e variazione di saldo in una sola transazione. |
 
 Il server usa FastMCP direttamente, senza una sottoclasse per adattare il protocollo. Un errore bancario intercettato dal tool produce `Result(ok=False, ...)` con `isError=false`: la funzione è terminata normalmente e lo SDK non interpreta il campo applicativo `ok`. L’harness legge quel campo e conserva messaggi di rifiuto e `rate_unavailable`. Gli errori SDK con `isError=true` seguono invece la gestione dei tentativi limitati senza ripubblicarne il testo grezzo, che può includere input. Questa distinzione è parte del contratto della demo e deve essere conosciuta da altri client MCP. I tool pubblicano annotazioni sugli effetti: le consultazioni sono di sola lettura, l’anteprima sostituisce lo stato in memoria e la registrazione è idempotente per riferimento.
 
-Il tipo `Result` è la struttura comune del server. Contiene `ok` e `message`. I campi opzionali `reference`, `profile`, `transfer`, `beneficiaries` e `receipt` trasportano i dati strutturati. `reply()` esegue un’operazione bancaria, converte un `BankError` in un messaggio applicativo e traduce `sqlite3.Error` in un messaggio generico. Per una `TransferReceipt` fornisce sia il testo sia l’oggetto. `get_profile`, `list_beneficiaries` e `preview_transfer` costruiscono direttamente il loro `Result`. Per un errore SQLite in rubrica, il tool suggerisce il comando `bank-chat-seed --upgrade`.
+Il tipo `Result` è la struttura comune del server. Contiene `ok` e `message`. I campi opzionali descrivono profilo, rubrica, quotazioni, proposte e ricevute. Gli ordini compilano `stock_order` e `stock_side` nell’anteprima. Una ricevuta azionaria usa `receipt_reference` e il testo in `message`. `reply()` traduce un `BankError` in un rifiuto applicativo e un `sqlite3.Error` in un messaggio generico.
 
 `preview_transfer()` cancella il precedente `pending` prima di tentarne uno nuovo, anche se il nuovo tentativo viene rifiutato. Il riferimento proviene da `secrets.token_hex(16)`. `execute_transfer()` ricalcola l’HMAC a partire dalla chiave e dal riferimento e confronta il risultato con `secrets.compare_digest()`. Richiede una chiave configurata. Solo con autorizzazione valida può consumare il `pending` se il riferimento coincide. Poi chiama `Banking.execute()` anche quando la proposta manca, così può ritrovare una ricevuta già contabilizzata per quel riferimento. Il profilo proviene dall’avvio del processo. Nessun tool accetta un `customer_id` o un `account_id` da scegliere durante la chat. [Sorgente FastMCP](../src/bank_chat/backend/mcp_server.py) · [Schemi effettivi dei tool](../docs/TOOL_MCP.md)
 
@@ -273,15 +279,15 @@ Le condizioni usano parametri SQLite `?`. I tool offrono un catalogo di operazio
 | Dato di test | Conto Base | Conto Plus |
 | --- | --- | --- |
 | Cliente e conto | `CL001` → `AC001` | `CL002` → `AC002` |
-| Saldo disponibile | 1.250,00 EUR | 22,00 EUR |
-| Movimenti iniziali | Rimborso di 1.300,00 EUR e pagamento carta di 50,00 EUR | Rimborso di 30,00 EUR e pagamento carta di 8,00 EUR |
+| Saldo disponibile | 1.250,00 EUR | 5.000,00 EUR |
+| Movimenti iniziali | Rimborso di 1.300,00 EUR e pagamento carta di 50,00 EUR | Rimborso di 5.008,00 EUR e pagamento carta di 8,00 EUR |
 | ATM della banca / altri ATM | 0,00 / 1,50 EUR | 0,00 / 0,50 EUR |
 | Commissione bonifico online | 1,00 EUR | 0,00 EUR |
 | Rubrica | Francesco Rossi, Giulia Bianchi, Studio Verdi | Elena Moretti, Luca Ferri, Marina Riva |
 
 `prepare_beneficiaries()` crea la tabella della rubrica, produce IBAN dimostrativi con ABI e CAB pari a zero e calcola le cifre di controllo. Inserisce i contatti solo per i clienti demo già presenti e ignora un conflitto sulla chiave `(customer_id, iban)`. `populate()` inserisce anche EUR/USD a `1.08` con data di trenta giorni prima e a `1.10` con data del seed. I dati e le descrizioni rappresentano una banca fittizia.
 
-`upgrade_database()` riutilizza `prepare_beneficiaries()` e aggiorna le vecchie causali generiche dei movimenti demo. Per i bonifici già contabilizzati usa il beneficiario presente in `transfers`. Opera in scrittura su un file esistente e conserva righe dei movimenti, importi e saldi. [Sorgente del seed](../src/bank_chat/backend/database/seed.py)
+`prepare_exchange_rates()` aggiunge EUR/GBP, EUR/CHF e EUR/CAD. `prepare_investments()` crea `stocks` e `stock_orders` e inserisce Apple, NVIDIA e UniCredit. `upgrade_database()` aggiunge cambi, catalogo e rubrica mancanti e aggiorna le vecchie causali sintetiche. Per i bonifici già contabilizzati usa il beneficiario presente in `transfers`. Il comando conserva importi e saldi. [Sorgente del seed](../src/bank_chat/backend/database/seed.py)
 
 <a id="api"></a>
 ## 9. API HTTP e sessioni web
@@ -329,14 +335,14 @@ Un cookie assente, una sessione scaduta o un token sconosciuto producono `401`. 
 | Posizione | Stato conservato |
 | --- | --- |
 | API, `WebSession` | Profilo e contesto HTTP, riferimento al task, dati del riepilogo e ultimo esito utili quando si ricarica la pagina. |
-| Harness | Fino a due coppie di messaggi, riferimento attualmente confermabile e ultimo riferimento inviato in scrittura. |
-| MCP, `pending` | `Transfer` completo da usare alla conferma. Un annullamento lato harness toglie il riferimento confermabile. Il riepilogo MCP rimane in memoria fino a sostituzione, consumo o chiusura del processo, ed è soggetto al controllo di scadenza. |
-| SQLite | Dati del conto, condizioni, rubrica, bonifici contabilizzati e movimenti. I bonifici registrati sopravvivono alla chiusura della chat. |
+| Harness | Fino a quattro consultazioni in memoria, bozza per i chiarimenti azionari, riferimento confermabile e ultimo esito. |
+| MCP, `pending` | `Transfer` o `StockOrder` da usare alla conferma. Il riepilogo rimane in memoria fino a sostituzione, consumo o chiusura del processo. La validità è controllata alla scrittura. |
+| SQLite | Dati del conto, condizioni, rubrica, listino, bonifici, ordini contabilizzati e movimenti. |
 
 Il ricaricamento può riprendere la sessione in memoria finché il processo API resta attivo. Il riavvio del processo azzera le sessioni e lascia disponibili i dati già confermati nel file SQLite. `ChatState` fornisce solo profilo, proposta e ultima decisione.
 
 <a id="flussi"></a>
-## 10. Tre flussi seguiti dall’inizio alla fine
+## 10. Quattro flussi seguiti dall’inizio alla fine
 
 ### A. Saldo e commissioni
 
@@ -347,7 +353,7 @@ Con il Conto Base appena creato, «Quanto ho sul conto?» segue questo percorso:
 3. Se il modello propone `get_balance({})`, `call_tool()` lo inoltra via MCP. FastMCP chiama `Banking.balance()`, che apre SQLite in sola lettura e prende il saldo di `AC001` tramite il cliente `CL001`.
 4. Il server restituisce un `Result` con `message`. `cycle()` ne ricava il `Turn` con saldo `1250,00 EUR` e lo restituisce all’API. La coppia domanda-risposta può entrare nella memoria breve.
 
-Con «Quanto costa un prelievo ATM di un’altra banca?» il percorso usa `get_atm_fees`. L’harness imposta `network="other"` in base alla domanda anche se il modello aveva proposto `own`. `Banking.atm_fees()` usa il piano del conto. Con il dataset iniziale la risposta è 1,50 EUR per il Base e 0,50 EUR per il Plus.
+Con «Quanto costa un prelievo ATM di un’altra banca?» la proposta attesa è `get_atm_fees(network="other")`. `Banking.atm_fees()` usa il piano del conto. Con il dataset iniziale la risposta è 1,50 EUR per il Base e 0,50 EUR per il Plus.
 
 ### B. Cambio e conversione in due turni
 
@@ -365,9 +371,15 @@ Con «Quanto costa un prelievo ATM di un’altra banca?» il percorso usa `get_a
 
 Per leggere i contratti durante il debug, seguire come cambia il contenitore del riferimento. Nel risultato MCP della preparazione è `Result.reference`. L’harness lo copia in `Turn.pending_reference`. La richiesta di conferma lo rimanda come `Decision.reference` e il server lo usa come chiave di `transfers`. A operazione riuscita lo si ritrova in `Turn.receipt_reference` e in `Turn.receipt.reference`. La ricevuta contiene i campi in centesimi, mentre `Turn.text` riporta gli stessi importi formattati in euro.
 
-Per un beneficiario esterno si scrivono importo in euro, nome e IBAN completo nella stessa domanda. Prima della fase di riepilogo il modello propone `preview_transfer` e l’harness passa per `supported_preview()`. Da `Banking.preview()` in poi il flusso è lo stesso. Con un IBAN incompleto o un importo ambiguo, il turno si ferma alla richiesta di chiarimento. Se sul Conto Plus si provano a inviare 50 euro con dati corretti, i 22 euro iniziali sono insufficienti già in preparazione.
+Per un beneficiario esterno si scrivono importo in euro, nome e IBAN completo nella stessa domanda. Il modello propone `preview_transfer` e l’harness confronta i dati proposti con la richiesta. Da `Banking.preview()` in poi il flusso è lo stesso. Un IBAN incompleto o un importo ambiguo richiede un chiarimento. Se il totale supera il saldo disponibile, l’anteprima viene rifiutata.
 
 Se il cliente annulla, lo stato è `cancelled` e SQLite rimane invariato. Se la proposta è scaduta o è cambiata la commissione, la conferma restituisce un rifiuto e serve un nuovo riepilogo. Se la scrittura è avvenuta ma la risposta MCP si perde, una lettura della ricevuta può recuperare il bonifico già registrato. [Diagramma della sequenza di bonifico](../docs/diagrams/sequence.png) · [Scenari verificati nella demo web](../docs/SCENARI_WEB.md)
+
+### D. Acquisto e vendita di UniCredit
+
+Per «Voglio acquistare 5 azioni UniCredit» il modello può proporre `preview_stock_quantity`. L’harness verifica che verso, titolo e quantità coincidano con quelli dichiarati. `Investments.preview()` legge il prezzo del titolo e controlla che il saldo copra 200,00 EUR. Con conferma, `execute_stock_order` registra le cinque azioni e associa il movimento di −200,00 EUR. Il portafoglio somma le quantità acquistate e vendute a partire da `stock_orders` e `movements`.
+
+Per «Voglio vendere 100€ di azioni UniCredit» il tool atteso è `preview_stock_sale_amount`. Con una quotazione di 40,00 EUR calcola 2,5 azioni. La conferma ricontrolla la posizione e registra l’accredito di 100,00 EUR. Una nuova richiesta di vendita per quattro azioni viene rifiutata se ne restano 2,5. [Sorgente di Investments](../src/bank_chat/backend/investments.py) · [Prove funzionali F16–F22](../docs/prove_2026-12-07/NOTE.md)
 
 <a id="verifica"></a>
 ## 11. Leggere i log e riprodurre le prove
@@ -388,6 +400,8 @@ Un TXT corrisponde a una sessione e i timestamp sono in UTC. Per seguire una dom
 ### Test da affiancare ai sorgenti
 
 Con le dipendenze di sviluppo installate, dalla radice si può eseguire `python -m pytest -q`. La suite contiene verifiche di dominio, prove con un subprocess MCP reale e prove HTTP con un modello simulato. Usa database temporanei. I marker `use_case` collegano gli scenari al diagramma dei casi d’uso.
+
+Il 7 dicembre 2026 la suite ha superato 68 test sul commit `b66426f`. La prova funzionale distinta usa Ollama reale e riporta per ciascuno dei passaggi F01–F24 il risultato atteso, l’esito osservato, i token e le schermate pertinenti. [Risultati funzionali](../docs/prove_2026-12-07/NOTE.md)
 
 | File di test | Percorso da seguire durante la revisione |
 | --- | --- |
