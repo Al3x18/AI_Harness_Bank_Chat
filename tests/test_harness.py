@@ -193,6 +193,115 @@ def test_model_can_correct_stock_tool_choice(db_path: Path) -> None:
     asyncio.run(check())
 
 
+@pytest.mark.use_case("UC09")
+def test_catalogue_and_three_other_reads_are_sent_to_the_model(db_path: Path) -> None:
+    """Verifica il limite di quattro letture e la presenza del listino nella cronologia."""
+
+    async def check() -> None:
+        """Esegue cinque consultazioni simulate e controlla la richiesta del quinto turno."""
+        cases = [
+            ("Quali azioni posso acquistare?", proposal("list_stocks", {})),
+            ("Quanto ho sul conto?", proposal("get_balance", {})),
+            ("Quanto costa un prelievo?", proposal("get_atm_fees", {})),
+            ("Quali sono gli orari?", proposal("get_bank_info", {"topic": "orari"})),
+            (
+                "Qual è il cambio euro dollaro?",
+                proposal(
+                    "get_exchange_rate",
+                    {
+                        "base": "EUR",
+                        "quote": "USD",
+                    },
+                ),
+            ),
+        ]
+        model = Scripted(*(reply for _, reply in cases))
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            for question, _ in cases:
+                await harness.run(question)
+            prompt = model.messages[-1]
+            assert [message["content"] for message in prompt[1:-1:2]] == [
+                question for question, _ in cases[:4]
+            ]
+            assert "Apple (AAPL)" in prompt[2]["content"]
+            assert [message["content"] for message in harness.history[::2]] == [
+                question for question, _ in cases[1:]
+            ]
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_order_completes_after_a_clarification(db_path: Path) -> None:
+    """Verifica entrambi i tipi di ordine con i dati dichiarati in messaggi successivi."""
+
+    async def check() -> None:
+        """Prepara un acquisto per budget e uno a quantità nel conto sintetico."""
+        model = Scripted(
+            proposal("preview_stock_quantity", {"stock": "Apple"}),
+            proposal("preview_stock_budget", {"stock": "Apple", "budget_eur": "100"}),
+            proposal("preview_stock_quantity", {"stock": "Apple", "shares": 2}),
+            proposal("preview_stock_quantity", {"stock": "NVIDIA", "shares": 2}),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            first = await harness.run("Vorrei comprare azioni Apple")
+            assert "Quanto vuoi spendere" in first.text and first.pending_reference is None
+            budget = await harness.run("Per 100 euro")
+            assert budget.pending_reference and "0,526315 azioni" in budget.text
+            assert "Vorrei comprare azioni Apple" in [
+                message["content"] for message in model.messages[1]
+            ]
+            await harness.decide(budget.pending_reference, confirmed=False)
+
+            second = await harness.run("Vorrei acquistare 2 azioni")
+            assert "Quale titolo" in second.text and second.pending_reference is None
+            quantity = await harness.run("NVIDIA")
+            assert quantity.pending_reference and "250,00 EUR" in quantity.text
+            with connect(db_path) as db:
+                assert db.execute("SELECT COUNT(*) FROM stock_orders").fetchone()[0] == 0
+            outcome = await harness.decide(quantity.pending_reference, confirmed=True)
+            assert outcome.status == "booked" and "1000,00 EUR" in outcome.text
+
+    asyncio.run(check())
+
+
+@pytest.mark.use_case("UC09")
+def test_stock_draft_does_not_override_a_new_title_or_survive_a_read(db_path: Path) -> None:
+    """Rifiuta un titolo vecchio dopo una correzione o dopo il cambio di argomento."""
+
+    async def check() -> None:
+        """Fa proporre al modello simulato un titolo superato in due sequenze distinte."""
+        clarify = proposal("clarify_request", {"reason": "stock_amount"})
+        old_title = proposal("preview_stock_budget", {"stock": "Apple", "budget_eur": "100"})
+        model = Scripted(
+            clarify,
+            old_title,
+            ModelReply(),
+            clarify,
+            proposal("get_balance", {}),
+            old_title,
+            ModelReply(),
+        )
+        async with session(db_path) as client:
+            harness = Harness(model, client, KEY, logging.getLogger("test"))
+            await harness.run("Vorrei comprare azioni Apple")
+            changed = await harness.run("In NVIDIA per 100 euro")
+            assert changed.pending_reference is None
+
+            await harness.run("Vorrei comprare azioni Apple")
+            assert "1250,00 EUR" in (await harness.run("Quanto ho sul conto?")).text
+            stale = await harness.run("Per 100 euro")
+            assert stale.pending_reference is None
+            assert all(
+                message["content"] != "Vorrei comprare azioni Apple"
+                for message in model.messages[-1]
+            )
+
+    asyncio.run(check())
+
+
 @pytest.mark.use_case("UC04")
 def test_requires_tool_result_and_keeps_recent_context(db_path: Path) -> None:
     """Richiede un tool e rende disponibile il contesto per la conversione.

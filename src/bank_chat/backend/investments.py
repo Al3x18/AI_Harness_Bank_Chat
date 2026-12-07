@@ -6,11 +6,28 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
+from pydantic import BaseModel
+
 from bank_chat.backend.banking import BankError, Banking, decimal_amount, money
 from bank_chat.backend.database import sqlite
 
 StockOrderMode = Literal["budget_eur", "shares"]
 SHARE_SCALE = 1_000_000
+
+
+class StockQuote(BaseModel):
+    """Titolo, prezzo sintetico in centesimi di EUR e data della quotazione."""
+
+    symbol: str
+    name: str
+    price_cents: int
+    quoted_on: str
+
+    def text(self) -> str:
+        """Formatta nome, simbolo, prezzo per azione e data per il listino della chat."""
+        return (
+            f"{self.name} ({self.symbol}) · {money(self.price_cents)} per azione · {self.quoted_on}"
+        )
 
 
 def shares_label(quantity_micros: int) -> str:
@@ -78,26 +95,17 @@ class Investments:
         """Conserva il servizio associato a cliente e database della sessione."""
         self.banking = banking
 
-    def catalogue(self) -> str:
+    def catalogue(self) -> list[StockQuote]:
         """Legge il listino comune dal database del servizio bancario della sessione.
 
-        Restituisce nome, simbolo, prezzo sintetico in EUR e data per ogni titolo,
-        oppure un messaggio di catalogo vuoto. Solleva BankError se la demo deve
-        essere aggiornata. Gli errori SQLite si propagano al server MCP.
+        Restituisce le quotazioni ordinate per nome, anche se il listino è vuoto.
+        Solleva BankError se la demo deve essere aggiornata. Gli errori SQLite
+        si propagano al server MCP.
         """
         with sqlite.connect(self.banking.path) as connection:
             if not sqlite.stock_catalog_exists(connection):
                 raise BankError("Catalogo azioni non disponibile. Esegui bank-chat-seed --upgrade.")
-            stocks = sqlite.stocks(connection)
-        if not stocks:
-            return "Il catalogo demo non contiene azioni disponibili."
-        lines = ["Azioni disponibili nella demo · Prezzi sintetici"]
-        lines.extend(
-            f"{row['name']} ({row['symbol']}) · {money(row['price_cents'])} "
-            f"per azione · {row['quoted_on']}"
-            for row in stocks
-        )
-        return "\n".join(lines)
+            return [StockQuote.model_validate(dict(row)) for row in sqlite.stocks(connection)]
 
     def preview(self, reference: str, stock: str, mode: StockOrderMode, amount: str) -> StockOrder:
         """Calcola un riepilogo senza scritture, valido per tre minuti.

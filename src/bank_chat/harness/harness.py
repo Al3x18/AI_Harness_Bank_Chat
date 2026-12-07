@@ -29,6 +29,8 @@ from bank_chat.harness.ai_model import Model, ModelError
 
 MAX_STEPS = 4
 MAX_CALLS = 6
+HISTORY_TURNS = 4
+STOCK_DRAFT_TURNS = 2
 TOOL_TIMEOUT = 10
 WRITE_TOOL = "execute_transfer"
 PREVIEW_TOOL = "preview_transfer"
@@ -55,6 +57,7 @@ HISTORY_TOOLS = {
     "get_bank_info",
     "get_exchange_rate",
     "convert_currency",
+    "list_stocks",
 }
 MCP_ERRORS = (
     McpError,
@@ -91,13 +94,18 @@ ASK_TRANSFER = (
     "Per un contatto fuori rubrica, aggiungi anche l’IBAN italiano completo."
 )
 ASK_STOCK = "Indica il nome o il simbolo del titolo e quanto spendere in euro o quante azioni vuoi."
+STOCK_QUESTIONS = {
+    "stock_amount": "Quanto vuoi spendere in euro o quante azioni vuoi acquistare?",
+    "stock_name": "Quale titolo vuoi acquistare? Dimmi il nome o il simbolo.",
+    "stock_details": ASK_STOCK,
+}
 CLARIFICATIONS = {
     "help": CAPABILITIES,
     "other_account": "Posso consultare soltanto il conto del profilo di questa sessione.",
     "out_of_scope": "La richiesta è fuori ambito per questa demo.",
     "ambiguous": "Non ho capito a cosa ti riferisci. Puoi precisare?",
     "transfer_details": ASK_TRANSFER,
-    "stock_details": ASK_STOCK,
+    **STOCK_QUESTIONS,
 }
 CLARIFY_FUNCTION = {
     "name": CLARIFY_TOOL,
@@ -106,7 +114,8 @@ CLARIFY_FUNCTION = {
         "unsupported requests (out_of_scope), unclear intent or reference (ambiguous), "
         "and explicitly requested transfers with missing data, invalid or incomplete IBAN or "
         "unsupported currency (transfer_details), "
-        "or stock orders with missing data (stock_details)."
+        "or an explicit stock order missing title (stock_name), amount (stock_amount), "
+        "or both (stock_details)."
     ),
     "parameters": {
         "type": "object",
@@ -156,7 +165,13 @@ For a purchase specified as a number of shares use preview_stock_quantity.
 If the number has a € or euro unit, it is a budget even if the sentence mentions "azioni".
 "Voglio 100€ in azioni Apple" means preview_stock_budget with {"stock":"Apple","budget_eur":"100"}.
 Copy the requested stock name or ticker verbatim. Never substitute a name with its ticker.
-For an incomplete, hypothetical or negated purchase use clarify_request with stock_details.
+If the customer explicitly asks to buy stocks but a detail is missing, use clarify_request:
+stock_name for a missing title, stock_amount for a missing euro budget or share count,
+stock_details if both are missing. Use ambiguous for a hypothetical or negated request.
+When the chat just asked for stock details, combine an answer with that unfinished order.
+"Voglio comprare azioni Apple" followed by "Per 100 euro" means preview_stock_budget
+with {"stock":"Apple","budget_eur":"100"}. Likewise, a name alone can complete a stated budget.
+Use details the customer stated for that order. Treat a new topic as a separate request.
 Money amounts are strings. A write requires a separate user confirmation."""
 
 
@@ -384,6 +399,7 @@ class Harness:
         self.confirmation_key = confirmation_key
         self.log = logger
         self.history: list[dict[str, Any]] = []
+        self.stock_draft: list[tuple[str, str]] = []
         self.pending: Turn | None = None
         self.last_submission: tuple[str, Turn | None] | None = None
 
@@ -438,6 +454,7 @@ class Harness:
             Traduce gli errori previsti di trasporto e modello in risposte per il cliente.
         """
         if len(question) > 1500:
+            self.stock_draft = []
             return Turn("La richiesta è troppo lunga. Usa al massimo 1.500 caratteri.")
         try:
             async with asyncio.timeout(TOOL_TIMEOUT):
@@ -463,6 +480,16 @@ class Harness:
                     " For a saved contact supply beneficiary and amount. Include iban only "
                     "when the customer provides it."
                 )
+            for name in STOCK_PREVIEWS:
+                if name not in functions:
+                    continue
+                # Il modello può indicare l'intento di acquisto anche con dati parziali.
+                # Il contratto MCP richiede entrambi i campi per creare il riepilogo.
+                preview = functions[name]
+                preview["parameters"]["required"] = []
+                preview["description"] += (
+                    " Include only details stated by the customer for this order."
+                )
             if rate := functions.get("get_exchange_rate"):
                 # Le valute della domanda sono esplicite nella proposta, anche se MCP ha default.
                 schema = rate["parameters"]
@@ -472,9 +499,11 @@ class Harness:
             self.pending = result if result.pending_reference else None
             return result
         except MCP_ERRORS as exc:
+            self.stock_draft = []
             self.log.warning("Trasporto MCP | %s", type(exc).__name__)
             return Turn("Il servizio bancario è temporaneamente indisponibile.")
         except (ModelError, ValueError) as exc:
+            self.stock_draft = []
             self.log.warning("Modello | %s", type(exc).__name__)
             return Turn(str(exc) if isinstance(exc, ModelError) else "Il modello non ha risposto.")
 
@@ -538,6 +567,63 @@ class Harness:
             PREVIEW_TOOL, {"iban": iban, "beneficiary": beneficiary, "amount": amount}
         )
 
+    def clarify(self, reason: str, question: str, draft: list[tuple[str, str]]) -> Turn:
+        """Restituisce il chiarimento e conserva i dati già dati per un acquisto incompleto.
+
+        Reason identifica la domanda da mostrare. Question e draft contengono le
+        richieste del cliente per il turno corrente e i chiarimenti precedenti.
+        I messaggi con un IBAN riconoscibile rimangono fuori dalla memoria.
+        """
+        self.log.info("Richiesta di chiarimento | %s", reason)
+        clarification = CLARIFICATIONS[reason]
+        if reason in STOCK_QUESTIONS and not PARTIAL_IBAN.search(question):
+            self.stock_draft = [*draft, (question, clarification)][-STOCK_DRAFT_TURNS:]
+        return Turn(clarification)
+
+    async def stock_feedback(
+        self, question: str, arguments: dict[str, Any], mode: str, draft: list[tuple[str, str]]
+    ) -> str | None:
+        """Verifica i dati proposti per un ordine diretto o per un seguito.
+
+        Question è il turno corrente. Arguments e mode provengono dal tool scelto.
+        Draft contiene soltanto le richieste del cliente per lo stesso ordine.
+        Restituisce None per dati completi e riscontrabili, il motivo del chiarimento
+        se manca un dato oppure mismatch se il modello deve correggere la proposta.
+        Il listino MCP consente di riconoscere un titolo diverso nel turno corrente.
+        """
+        stock, amount = arguments.get("stock", ""), str(arguments.get(mode, ""))
+        if supplied_stock_data(question, stock, mode, amount):
+            return None
+        if PARTIAL_IBAN.search(question):
+            return "mismatch"
+        order_text = "\n".join([*(text for text, _ in draft), question])
+        has_amount = STOCK_AMOUNT.search(order_text) is not None
+        complete = supplied_stock_data(order_text, stock, mode, amount)
+        if complete and mentions_name(question, stock):
+            return None
+        named = bool(stock.strip()) and mentions_name(order_text, stock)
+        if named and not has_amount:
+            return "stock_amount"
+        if named and not complete:
+            return "mismatch"
+
+        catalogue = await self.call_tool("list_stocks", {})
+        if catalogue is None or not catalogue.ok or catalogue.stocks is None:
+            return "mismatch"
+        if complete:
+            if STOCK_AMOUNT.search(question) and not any(
+                mentions_name(question, quote.name) or mentions_name(question, quote.symbol)
+                for quote in catalogue.stocks
+            ):
+                return None
+            return "mismatch"
+        if any(
+            mentions_name(order_text, quote.name) or mentions_name(order_text, quote.symbol)
+            for quote in catalogue.stocks
+        ):
+            return "mismatch" if has_amount else "stock_amount"
+        return "stock_name" if has_amount else "stock_details"
+
     async def cycle(self, question: str, functions: dict[str, dict[str, Any]]) -> Turn:
         """Esegue proposte valide e restituisce i risultati MCP, o chiede una correzione.
 
@@ -551,8 +637,9 @@ class Harness:
             Invia istruzioni, cronologia e domanda al modello. Se riceve più proposte
             nello stesso passaggio, chiede una correzione prima di eseguirne una.
             Valida la singola proposta e comunica eventuali errori al modello.
-            Rispetta MAX_STEPS e MAX_CALLS. Conserva al massimo due scambi delle
-            consultazioni ammesse, escludendo richieste con IBAN riconoscibili.
+            Rispetta MAX_STEPS e MAX_CALLS e conserva le consultazioni ammesse.
+            Il seguito per le azioni rimane aperto solo dopo un chiarimento
+            sui dati mancanti del medesimo ordine.
             La scrittura dell'operazione appartiene al percorso separato decide().
         """
         tools = [{"type": "function", "function": function} for function in functions.values()]
@@ -560,11 +647,19 @@ class Harness:
             name: Draft202012Validator(function["parameters"])
             for name, function in functions.items()
         }
+        draft, self.stock_draft = self.stock_draft, []
         messages = [
             {"role": "system", "content": SYSTEM},
             *self.history,
-            {"role": "user", "content": question},
         ]
+        for request, clarification in draft:
+            messages.extend(
+                [
+                    {"role": "user", "content": request},
+                    {"role": "assistant", "content": clarification},
+                ]
+            )
+        messages.append({"role": "user", "content": question})
         attempts = 0
         last_error = ""
         for step in range(1, MAX_STEPS + 1):
@@ -612,14 +707,18 @@ class Harness:
             else:
                 name, arguments = proposal
                 if name == CLARIFY_TOOL:
-                    self.log.info("Richiesta di chiarimento | %s", arguments["reason"])
-                    return Turn(CLARIFICATIONS[arguments["reason"]])
+                    return self.clarify(arguments["reason"], question, draft)
                 stock_mode = STOCK_PREVIEWS.get(name)
                 # Il modello ha già scelto il tool. Verificare anche l'unità evita
                 # che un budget in euro diventi per errore un numero di azioni.
-                if stock_mode and not supplied_stock_data(
-                    question, arguments["stock"], stock_mode, str(arguments[stock_mode])
-                ):
+                feedback = (
+                    await self.stock_feedback(question, arguments, stock_mode, draft)
+                    if stock_mode
+                    else None
+                )
+                if feedback is not None and feedback in STOCK_QUESTIONS:
+                    return self.clarify(feedback, question, draft)
+                if feedback == "mismatch":
                     last_error = ASK_STOCK
                     self.log.info("Proposta rifiutata | %s | dati discordanti", name)
                     messages.extend(
@@ -629,7 +728,7 @@ class Harness:
                                 "tool_name": name,
                                 "content": "The proposed stock order mismatched the request. "
                                 "Quoted EUR amounts are budgets. Only counts of shares are "
-                                "quantities. Copy the exact name and value from the request.",
+                                "quantities. Use only data stated for this order.",
                             },
                             {
                                 "role": "user",
@@ -668,7 +767,7 @@ class Harness:
     def remember_read(
         self, question: str, name: str, arguments: dict[str, Any], result: Result
     ) -> None:
-        """Conserva fino a due consultazioni ammesse, escludendo domande con IBAN.
+        """Conserva fino a quattro consultazioni ammesse, escludendo domande con IBAN.
 
         Parametri:
             question: domanda del cliente da associare alla risposta.
@@ -698,7 +797,7 @@ class Harness:
             *self.history,
             {"role": "user", "content": question},
             {"role": "assistant", "content": reply},
-        ][-4:]
+        ][-2 * HISTORY_TURNS :]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Result | None:
         """Invoca un tool, con timeout e tracciamento dei soli parametri visibili.

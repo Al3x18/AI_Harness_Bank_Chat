@@ -88,3 +88,5 @@ Il modello e i suoi parametri si cambiano in `config.toml`. Il modello scelto de
 Il dataset offre tassi sintetici tra euro e dollaro USA (USD), sterlina (GBP), franco svizzero (CHF) e dollaro canadese (CAD), in entrambi i versi.
 
 Per consultare il listino chiedere «Quali azioni posso acquistare?». Il catalogo include Apple, NVIDIA e UniCredit con prezzi sintetici in euro. «Voglio 100€ in azioni Apple» calcola la quantità frazionaria fino a sei decimali. «Voglio acquistare 5 azioni Apple» calcola il totale per cinque azioni. La simulazione addebita il totale in euro senza commissioni dopo la conferma. Con saldo insufficiente l’ordine viene rifiutato.
+
+La chat conserva fino a quattro consultazioni recenti, compreso il listino. L’acquisto può iniziare con «Vorrei comprare azioni Apple». Quando la chat chiede l’importo, rispondere «Per 100 euro» per ottenere il riepilogo da confermare.

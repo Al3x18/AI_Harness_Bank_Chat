@@ -24,7 +24,13 @@ from bank_chat.backend.banking import (
     TransferDetails,
     TransferReceipt,
 )
-from bank_chat.backend.investments import Investments, StockOrder, StockOrderMode, StockReceipt
+from bank_chat.backend.investments import (
+    Investments,
+    StockOrder,
+    StockOrderMode,
+    StockQuote,
+    StockReceipt,
+)
 
 SECRET_ENV = "BANK_CHAT_CONFIRMATION_KEY"
 Currency = Annotated[str, Field(pattern=r"^[A-Za-z]{3}$")]
@@ -44,6 +50,7 @@ class Result(BaseModel):
     beneficiaries: list[Beneficiary] | None = None
     receipt: TransferReceipt | None = None
     receipt_reference: str | None = None
+    stocks: list[StockQuote] | None = None
     error_code: Literal["rate_unavailable"] | None = None
 
 
@@ -241,8 +248,21 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
     @mcp_server.tool(annotations=read_only)
     def list_stocks() -> Result:
         """Elenca le azioni acquistabili e i prezzi per azione nella demo."""
-        # Legge il listino comune e restituisce prezzo e data nel messaggio MCP.
-        return reply(investments.catalogue)
+        # Il testo mostra il listino. L'elenco strutturato consente all'harness di
+        # riscontrare i nomi e i simboli dei titoli nei seguiti della conversazione.
+        try:
+            stocks = investments.catalogue()
+        except BankError as exc:
+            return Result(ok=False, message=str(exc))
+        except sqlite3.Error:
+            return Result(ok=False, message="Database temporaneamente non disponibile.")
+        if not stocks:
+            return Result(
+                ok=True, message="Il catalogo demo non contiene azioni disponibili.", stocks=[]
+            )
+        lines = ["Azioni disponibili nella demo · Prezzi sintetici"]
+        lines.extend(stock.text() for stock in stocks)
+        return Result(ok=True, message="\n".join(lines), stocks=stocks)
 
     def prepare_stock_order(stock: str, mode: StockOrderMode, amount: str) -> Result:
         """Sostituisce il riepilogo in memoria con titolo e importo o quantità indicati.
