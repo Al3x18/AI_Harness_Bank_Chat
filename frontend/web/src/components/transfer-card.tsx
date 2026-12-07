@@ -72,11 +72,7 @@ export function TransferCard(props: TransferCardProps) {
           <Icon aria-hidden="true" className="size-4 text-primary" />
           {receipt ? "Bonifico completato" : "Riepilogo del bonifico"}
         </CardTitle>
-        <CardDescription>
-          {receipt
-            ? "Ricevuta del bonifico simulato"
-            : "Verifica i dati prima di confermare la simulazione."}
-        </CardDescription>
+        {!receipt && <CardDescription>Verifica i dati prima di confermare.</CardDescription>}
       </CardHeader>
       <CardContent>
         <dl className="transfer-details">

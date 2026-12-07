@@ -63,7 +63,7 @@ class TransferReceipt(BaseModel):
         alla lettura della ricevuta. Non consulta il DB e non ricalcola il saldo.
         """
         return (
-            f"Bonifico simulato registrato. Riferimento: {self.reference}\n"
+            f"Bonifico registrato. Riferimento: {self.reference}\n"
             f"Beneficiario: {self.beneficiary} | IBAN: {self.masked_iban}\n"
             f"Importo: {money(self.amount_cents)} | Commissione: {money(self.fee_cents)}\n"
             f"Addebito totale: {money(self.total_cents)}\n"
@@ -185,7 +185,7 @@ class Transfer:
         Non registra l’operazione e non costituisce una conferma del cliente.
         """
         return (
-            f"Bonifico simulato da conto •••{self.account_id[-3:]}\n"
+            f"Riepilogo bonifico · Conto •••{self.account_id[-3:]}\n"
             f"Beneficiario: {self.beneficiary}\n"
             f"IBAN: {self.iban}\n"
             f"Importo: {money(self.amount_cents)}\n"
@@ -222,7 +222,7 @@ class Banking:
         """
         account = sqlite.own_account(connection, self.customer_id)
         if account is None:
-            raise BankError("Conto demo non disponibile per questo profilo.")
+            raise BankError("Conto non disponibile per questo profilo.")
         return account
 
     def balance(self) -> str:
@@ -380,7 +380,7 @@ class Banking:
         with sqlite.connect(self.path) as connection:
             row = sqlite.latest_rate(connection, base, quote, datetime.now(UTC).date().isoformat())
         if row is None:
-            raise RateUnavailable(f"Nessun tasso demo disponibile per {base}/{quote}.")
+            raise RateUnavailable(f"Nessun tasso disponibile per {base}/{quote}.")
         stored = Decimal(row["rate"])
         direct = row["base"] == base
         rate = stored if direct else Decimal(1) / stored

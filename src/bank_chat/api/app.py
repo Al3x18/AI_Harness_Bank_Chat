@@ -120,7 +120,7 @@ class WebSession:
             LOGGER.exception("Errore nella sessione MCP web")
             if not self.ready.done():
                 self.ready.set_exception(
-                    HTTPException(503, "Sessione demo non disponibile. Verifica il database.")
+                    HTTPException(503, "Sessione non disponibile. Verifica il database.")
                 )
         finally:
             self.closed.set()
@@ -236,7 +236,7 @@ def create_app(
         token = request.cookies.get(COOKIE, "")
         session = sessions.get(token)
         if session is None:
-            raise HTTPException(401, "Sessione terminata. Scegli di nuovo un conto demo.")
+            raise HTTPException(401, "Sessione terminata. Scegli di nuovo un conto.")
         async with session.lock:
             if (
                 sessions.get(token) is not session
@@ -245,7 +245,7 @@ def create_app(
                 or session.ready.cancelled()
                 or monotonic() - session.touched >= IDLE_SECONDS
             ):
-                raise HTTPException(401, "Sessione terminata. Scegli di nuovo un conto demo.")
+                raise HTTPException(401, "Sessione terminata. Scegli di nuovo un conto.")
             session.touched = monotonic()
             try:
                 yield session
@@ -319,7 +319,7 @@ def create_app(
                         )
                     )
         except sqlite3.Error as exc:
-            raise HTTPException(503, "Database della demo non disponibile.") from exc
+            raise HTTPException(503, "Database non disponibile.") from exc
         return options
 
     @app.post("/api/session", status_code=201)
@@ -338,7 +338,7 @@ def create_app(
             In caso di errore durante l’avvio rilascia la sessione appena creata.
         """
         if body.profile not in DEMO_PROFILES:
-            raise HTTPException(400, "Profilo demo non disponibile.")
+            raise HTTPException(400, "Profilo non disponibile.")
         await close_session(request.cookies.get(COOKIE, ""))
         if len(sessions) >= MAX_SESSIONS:
             raise HTTPException(503, "Troppe sessioni aperte. Riprova tra poco.")

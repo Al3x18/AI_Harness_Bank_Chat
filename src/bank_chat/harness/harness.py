@@ -108,7 +108,7 @@ STOCK_QUESTIONS = {
 CLARIFICATIONS = {
     "greeting": "Ciao! Come posso aiutarti?",
     "other_account": "Posso consultare soltanto il conto del profilo di questa sessione.",
-    "out_of_scope": "La richiesta è fuori ambito per questa demo.",
+    "out_of_scope": "La richiesta è fuori ambito per questa chat.",
     "ambiguous": "Non ho capito a cosa ti riferisci. Puoi precisare?",
     "transfer_details": ASK_TRANSFER,
     **STOCK_QUESTIONS,
@@ -166,7 +166,7 @@ For a transfer use preview_transfer with a beneficiary and amount, for example
 Prepare transfers only for explicit, unambiguous payment instructions in EUR.
 For negated, hypothetical, unclear or incomplete transfers, ask for clarification instead.
 Use the exact recipient, amount and IBAN in the current user message. Never invent them.
-Use list_stocks for the available demo stocks or their demo prices.
+Use list_stocks for the available stocks and their catalogue prices.
 Use list_stock_positions for what the customer already owns, e.g. "Mostrami le mie azioni".
 For advice on which stock to choose or for live prices, use clarify_request with out_of_scope.
 For a purchase specified as a number of shares use preview_stock_quantity.
@@ -187,17 +187,16 @@ with {"stock":"Apple","budget_eur":"100"}. Likewise, a name alone can complete a
 Use details the customer stated for that order. Treat a new topic as a separate request.
 Money amounts are strings. A write requires a separate user confirmation."""
 
-HELP_SYSTEM = """Scrivi in italiano esempi di domande da digitare nella chat della banca demo.
+HELP_SYSTEM = """Scrivi in italiano esempi di domande da digitare nella chat.
 Ogni chiave numerica dell'oggetto JSON richiede un esempio per la funzione con lo stesso numero.
-Scrivi la frase dal punto di vista del cliente, per esempio «Mostrami …», «Quanto costa …?»
-o «Voglio …». Mantieni distinti gli esempi di ogni chiave.
-Non scrivere descrizioni di funzioni. Non usare nomi tecnici dei parametri.
-Se una funzione ammette due usi, puoi dare due richieste separate da «oppure».
+Scrivi una sola frase breve che il cliente possa copiare, per esempio «Mostrami …»,
+«Quanto costa …?» o «Voglio …». Evita spiegazioni, ripetizioni e nomi tecnici dei parametri.
+Mantieni distinti gli esempi. Evita riferimenti al prototipo o alla simulazione nella guida.
 Usa soltanto il catalogo e non inventare esiti, prezzi attuali o dati del conto.
 """
 HELP_CONFIRMATION = """Nella voce separata «conferma», scrivi una frase che dica di usare
-i pulsanti Conferma e Annulla dopo aver verificato il riepilogo di un'operazione simulata.
-Includi le parole «pulsanti», «simulata», «Conferma» e «Annulla». Il cliente agisce sui pulsanti
+i pulsanti Conferma e Annulla dopo aver verificato il riepilogo.
+Includi le parole «pulsanti», «Conferma» e «Annulla». Il cliente agisce sui pulsanti
 dell'interfaccia. Non deve digitare un comando. Mantieni gli esempi nelle sole voci numerate."""
 
 
@@ -452,7 +451,7 @@ class Harness:
             result = Result.model_validate(raw.structuredContent)
             if result.ok and result.profile:
                 return result.profile
-        raise ValueError("Profilo non disponibile nel database demo.")
+        raise ValueError("Profilo non disponibile nel database.")
 
     async def run(self, question: str) -> Turn:
         """Esegue un turno e conserva in memoria il contesto utile alla chat.
@@ -704,7 +703,7 @@ class Harness:
             # messaggio di chat confermi o annulli un'operazione.
             note = guide["conferma"].casefold()
             if "digita" in note or not all(
-                word in note for word in ("pulsant", "simul", "conferma", "annulla")
+                word in note for word in ("pulsant", "conferma", "annulla")
             ):
                 return None
         return guide

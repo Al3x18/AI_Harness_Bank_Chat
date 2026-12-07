@@ -390,7 +390,7 @@ def test_unavailable_rate_preserves_amount_for_follow_up(db_path: Path) -> None:
             balance = await harness.run("Quanto ho sul conto?")
             question = "100 euro in dollari australiani?"
             unavailable = await harness.run(question)
-            assert "Nessun tasso demo disponibile per EUR/AUD" in unavailable.text
+            assert "Nessun tasso disponibile per EUR/AUD" in unavailable.text
 
             converted = await harness.run("E in dollari?")
             assert "100,00 EUR ≈ 110,00 USD" in converted.text

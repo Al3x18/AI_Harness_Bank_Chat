@@ -66,9 +66,7 @@ def web_client(db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 for index, desc in enumerate(descriptions, start=1)
             }
             if "conferma" in keys:
-                guide["conferma"] = (
-                    "Per la simulazione, usa i pulsanti Conferma e Annulla del riepilogo."
-                )
+                guide["conferma"] = "Dopo il riepilogo, usa i pulsanti Conferma e Annulla."
             return ModelReply(text=json.dumps(guide))
         if question == "Cosa puoi fare in questa chat?":
             name, args = "clarify_request", {"reason": "help"}
@@ -152,7 +150,7 @@ def test_quick_help_returns_the_model_guide(web_client: TestClient) -> None:
     lines = response.json()["text"].splitlines()
     assert any("saldo del cliente" in line for line in lines)
     assert any("vendita per controvalore" in line for line in lines)
-    assert lines[-1] == "Per la simulazione, usa i pulsanti Conferma e Annulla del riepilogo."
+    assert lines[-1] == "Dopo il riepilogo, usa i pulsanti Conferma e Annulla."
     assert sum(line.startswith("• ") for line in lines) == 15
     assert response.json()["pending_reference"] is None
 

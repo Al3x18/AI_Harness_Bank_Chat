@@ -135,7 +135,7 @@ function App() {
       } catch (err) {
         if (active && !(err instanceof ApiError && err.status === 401)) {
           setError(
-            "La demo non è raggiungibile. Avvia il server Python e ricarica la pagina."
+            "La chat non è raggiungibile. Avvia il server Python e ricarica la pagina."
           )
         }
       } finally {
@@ -283,7 +283,7 @@ function App() {
         <div className="sidebar-account">
           <CreditCard aria-hidden="true" />
           <div>
-            <strong>{chat?.profile.plan ?? "Conto demo"}</strong>
+            <strong>{chat?.profile.plan ?? "Conto"}</strong>
             <span>{chat?.profile.account ?? "Seleziona un profilo"}</span>
           </div>
         </div>
@@ -298,11 +298,6 @@ function App() {
             <ArrowLeft data-icon="inline-start" /> Cambia profilo
           </Button>
         )}
-        <p className="sidebar-note">
-          Prototipo universitario
-          <br />
-          Dati e bonifici simulati
-        </p>
       </aside>
       <main className="bank-main">
         <header className="chat-header">
@@ -316,7 +311,7 @@ function App() {
                 <p>
                   {chat
                     ? `${chat.profile.plan} · ${chat.profile.account}`
-                    : "Banca Demo"}
+                    : "Area riservata"}
                 </p>
               </div>
             </div>
@@ -364,8 +359,7 @@ function App() {
                             cosa posso fare per te?
                           </h2>
                           <p>
-                            Chiedi informazioni sul conto o simula bonifici
-                            e ordini di azioni.
+                            Consulta il conto, prepara bonifici e ordini di azioni.
                           </p>
                         </section>
                       </MessageScrollerItem>
@@ -481,7 +475,7 @@ function App() {
                           disabled={!!pending}
                           placeholder={
                             pending
-                              ? "Conferma o annulla il bonifico"
+                              ? "Conferma o annulla l’operazione"
                               : "Scrivi un messaggio…"
                           }
                         />
@@ -500,9 +494,7 @@ function App() {
                     </Field>
                   </FieldGroup>
                 </form>
-                <p className="composer-note">
-                  Ambiente universitario · Dati sintetici
-                </p>
+                <p className="composer-note">Prototipo universitario</p>
               </div>
             </footer>
           </>
@@ -512,11 +504,8 @@ function App() {
               <div className="welcome-mark">
                 <Landmark aria-hidden="true" />
               </div>
-              <h2 id="profile-title">Scegli un conto demo</h2>
-              <p>
-                Apri la chat per consultare il conto e provare un bonifico
-                simulato.
-              </p>
+              <h2 id="profile-title">Scegli un conto</h2>
+              <p>Prototipo universitario di home banking.</p>
               {error && (
                 <Alert variant="destructive">
                   <AlertDescription>{error}</AlertDescription>

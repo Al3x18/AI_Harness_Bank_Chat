@@ -81,14 +81,14 @@ class StockOrder:
     def summary(self) -> str:
         """Mostra conto, titolo, quantità, prezzo e addebito o accredito da confermare."""
         action, cash_flow = (
-            ("vendita simulata", "accreditare")
+            ("vendita", "accreditare")
             if self.side == "sell"
-            else ("acquisto simulato", "addebitare")
+            else ("acquisto", "addebitare")
         )
         return (
             f"Riepilogo {action} · Conto •••{self.account_id[-3:]}\n"
             f"{self.name} ({self.symbol}) · {shares_label(self.quantity_micros)} azioni\n"
-            f"Prezzo per azione: {money(self.price_cents)} (sintetico, {self.quoted_on})\n"
+            f"Prezzo per azione: {money(self.price_cents)} · Quotazione del {self.quoted_on}\n"
             f"Totale da {cash_flow}: {money(self.total_cents)} · Commissioni: 0,00 EUR\n"
             "Il riepilogo è valido per tre minuti."
         )
@@ -110,9 +110,9 @@ def stock_receipt_from_row(row: sqlite3.Row) -> StockReceipt:
     """
     reference = row["reference"]
     action, cash_flow = (
-        ("Vendita simulata registrata", "Accredito")
+        ("Vendita registrata", "Accredito")
         if row["amount_cents"] > 0
-        else ("Acquisto simulato registrato", "Addebito")
+        else ("Acquisto registrato", "Addebito")
     )
     return StockReceipt(
         reference,
@@ -157,7 +157,7 @@ class Investments:
             positions = sqlite.stock_positions(connection, account["id"])
         if not positions:
             return "Nel tuo portafoglio non ci sono azioni."
-        lines = ["Azioni che possiedi · Valori simulati al prezzo del listino"]
+        lines = ["Azioni che possiedi · Valori al prezzo di listino"]
         lines.extend(
             f"{row['name']} ({row['symbol']}) · {shares_label(row['owned_micros'])} azioni"
             f" · Valore: {money(stock_value_cents(row['owned_micros'], row['price_cents']))}"

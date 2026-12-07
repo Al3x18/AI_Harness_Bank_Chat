@@ -251,7 +251,7 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
 
     @mcp_server.tool(annotations=read_only)
     def list_stocks() -> Result:
-        """Elenca le azioni acquistabili e i prezzi per azione nella demo."""
+        """Elenca le azioni disponibili e il prezzo di listino per azione."""
         # Il testo mostra il listino. L'elenco strutturato consente all'harness di
         # riscontrare i nomi e i simboli dei titoli nei seguiti della conversazione.
         try:
@@ -261,10 +261,8 @@ def build_server(path: Path, customer_id: str, confirm_key: str) -> FastMCP:
         except sqlite3.Error:
             return Result(ok=False, message="Database temporaneamente non disponibile.")
         if not stocks:
-            return Result(
-                ok=True, message="Il catalogo demo non contiene azioni disponibili.", stocks=[]
-            )
-        lines = ["Azioni disponibili nella demo · Prezzi sintetici"]
+            return Result(ok=True, message="Il listino non contiene azioni disponibili.", stocks=[])
+        lines = ["Azioni disponibili"]
         lines.extend(stock.text() for stock in stocks)
         return Result(ok=True, message="\n".join(lines), stocks=stocks)
 

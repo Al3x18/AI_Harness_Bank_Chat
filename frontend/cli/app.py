@@ -13,7 +13,7 @@ from bank_chat.harness.session import DEMO_PROFILES, open_session
 HELP = (
     "Puoi consultare saldo, IBAN del conto, movimenti, rubrica, commissioni ATM, "
     "assistenza, cambi, listino e portafoglio azioni.\n"
-    "Puoi preparare e confermare bonifici, acquisti e vendite di azioni simulati.\n"
+    "Puoi preparare e confermare bonifici, acquisti e vendite di azioni.\n"
     "Comandi: /aiuto, /ricevuta <riferimento>, /esci."
 )
 
@@ -24,7 +24,7 @@ def choose_profile() -> str:
     for index, code in choices.items():
         print(f"{index}. Profilo {DEMO_PROFILES[code]}")
     while True:
-        choice = input("Profilo demo > ").strip()
+        choice = input("Profilo > ").strip()
         if choice in choices:
             return choices[choice]
         print("Inserisci il numero di uno dei profili elencati.")
@@ -46,7 +46,7 @@ async def conversation(harness: Harness) -> None:
                 if len(argument.strip()) != 32 or any(
                     char not in "0123456789abcdef" for char in argument.strip()
                 ):
-                    print("Indica il riferimento mostrato dalla demo.")
+                    print("Indica il riferimento dell’operazione.")
                     continue
                 print(f"Assistente > {(await harness.recover_receipt(argument.strip())).text}\n")
             case _ if command.startswith(("/", "\\")):
@@ -57,11 +57,11 @@ async def conversation(harness: Harness) -> None:
                 if result.pending_reference:
                     try:
                         if result.transfer:
-                            operation = "il bonifico simulato"
+                            operation = "il bonifico"
                         elif result.stock_side == "sell":
-                            operation = "la vendita simulata"
+                            operation = "la vendita"
                         else:
-                            operation = "l’acquisto simulato"
+                            operation = "l’acquisto"
                         answer = input(f"Confermi {operation}? [s/N] > ")
                     except (EOFError, KeyboardInterrupt):
                         await harness.decide(result.pending_reference, confirmed=False)
@@ -75,7 +75,7 @@ async def conversation(harness: Harness) -> None:
 async def application(args: argparse.Namespace) -> None:
     """Associa profilo, modello, log e trasporto alla stessa sessione."""
     settings = load_settings(args.config)
-    print("Banca Demo — ambiente universitario con dati e operazioni di prova.")
+    print("Assistente bancario · Prototipo universitario")
     customer = choose_profile()
     async with open_session(customer, args.db, args.logs, settings) as (harness, path):
         profile = await harness.profile()
@@ -102,7 +102,7 @@ def main() -> None:
         print()
     except (ValueError, sqlite3.Error, OSError, TimeoutError, ExceptionGroup) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "Controlla database e servizio MCP."
-        parser.exit(1, f"Avvio della demo non riuscito. {message}\n")
+        parser.exit(1, f"Avvio non riuscito. {message}\n")
 
 
 if __name__ == "__main__":
