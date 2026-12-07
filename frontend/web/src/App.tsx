@@ -65,6 +65,7 @@ const suggestions = [
 
 const localDate = new Intl.DateTimeFormat("it-IT", { dateStyle: "long" })
 const localTime = new Intl.DateTimeFormat("it-IT", { timeStyle: "short" })
+const productContext = "Assistente AI per l’home banking · Prototipo universitario"
 const euro = new Intl.NumberFormat("it-IT", {
   style: "currency",
   currency: "EUR",
@@ -494,7 +495,7 @@ function App() {
                     </Field>
                   </FieldGroup>
                 </form>
-                <p className="composer-note">Prototipo universitario</p>
+                <p className="composer-note">{productContext}</p>
               </div>
             </footer>
           </>
@@ -505,7 +506,7 @@ function App() {
                 <Landmark aria-hidden="true" />
               </div>
               <h2 id="profile-title">Scegli un conto</h2>
-              <p>Prototipo universitario di home banking.</p>
+              <p>{productContext}</p>
               {error && (
                 <Alert variant="destructive">
                   <AlertDescription>{error}</AlertDescription>
