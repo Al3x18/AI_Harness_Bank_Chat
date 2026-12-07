@@ -1,0 +1,2 @@
+2026-12-07 14:52:24 UTC | INFO | Inizio sessione demo | modello qwen2.5:3b
+2026-12-07 14:52:25 UTC | INFO | Fine sessione demo
