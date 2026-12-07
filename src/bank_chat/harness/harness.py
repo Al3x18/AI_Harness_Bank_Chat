@@ -719,7 +719,7 @@ class Harness:
         if stock_side is None and reason in STOCK_QUESTIONS:
             # Se manca il verso nella proposta di chiarimento, un verbo esplicito
             # nel turno basta per scegliere la formulazione della domanda.
-            stated_sides = [
+            stated_sides: list[StockSide] = [
                 side for side, pattern in STOCK_SIDE_WORDS.items() if pattern.search(question)
             ]
             if len(stated_sides) == 1:
