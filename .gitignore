@@ -19,10 +19,10 @@ dist/
 *.swp
 *.docx
 .python-version
+*.puml
 
 .agents/
 .codex/
 
-/docs/
 /AGENTS.md
 /CHANGELOG_TESI.md
