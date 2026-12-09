@@ -1,6 +1,6 @@
 # AI Harness Bank Chat
 
-Prototipo di assistente per l’home banking sviluppato per una tesi triennale in Informatica. Dopo aver scelto un profilo demo, si può conversare in linguaggio naturale con l’assistente dal terminale o dal browser. La chat permette di consultare il conto, convertire importi tra valute e gestire un portafoglio azionario simulato. La demo usa dati sintetici e richiede una conferma esplicita per registrare ogni bonifico, acquisto o vendita. La ricevuta riporta il saldo aggiornato.
+Prototipo di un assistente AI, con relativo harness e MCP, per l’home banking sviluppato per una tesi di laurea in Informatica. Dopo aver scelto un profilo demo, si può conversare in linguaggio naturale con l’assistente dal terminale o dal browser. La chat permette di consultare il conto, convertire importi tra valute e gestire un portafoglio azionario simulato. La demo usa dati sintetici e richiede una conferma esplicita per registrare ogni bonifico, acquisto o vendita. La ricevuta riporta il saldo aggiornato.
 
 Le due interfacce condividono un harness che interpreta le richieste con un modello locale eseguito da Ollama e invoca gli strumenti bancari esposti da FastMCP tramite il protocollo MCP. Il backend conserva i dati in SQLite. Nella versione web, FastAPI serve l’interfaccia React.
 
