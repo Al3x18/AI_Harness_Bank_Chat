@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
@@ -19,18 +20,21 @@ def install_if_changed(
     manifest: Path,
     stamp: Path,
     *,
+    directory: Path = ROOT,
     snapshot: Callable[[Path], bytes] = Path.read_bytes,
 ) -> None:
-    """Riutilizza le dipendenze finché il file che le descrive resta uguale.
+    """Esegue un’installazione solo quando cambia lo stato delle dipendenze.
 
     Parametri:
-        command: comando di installazione come lista di argomenti, senza shell intermedia.
-        manifest: file che descrive le dipendenze richieste.
-        stamp: copia dell’ultimo manifest installato con successo, usata come confronto.
-        snapshot: rappresentazione del manifest da confrontare e conservare nello stamp.
-    Effetti:
-        Esegue il comando solo se il contenuto è cambiato e aggiorna stamp dopo il successo.
-        Restituisce None; errori di filesystem o installazione si propagano al chiamante.
+        command: eseguibile e argomenti per l’installazione.
+        manifest: file che descrive le dipendenze da installare.
+        stamp: file locale usato per riconoscere l’ultima installazione riuscita.
+        directory: directory di lavoro del comando, per impostazione predefinita la radice.
+        snapshot: funzione che legge e, se necessario, normalizza manifest e stamp.
+    Restituisce:
+        None. Se lo stamp manca o differisce dal manifest, esegue il comando e salva
+        il nuovo stato solo dopo un esito positivo. Gli errori di lettura, esecuzione
+        e scrittura sono gestiti dal chiamante.
     """
     current = snapshot(manifest)
     try:
@@ -40,16 +44,19 @@ def install_if_changed(
         installed = None
     if installed == current:
         return
-    subprocess.run(command, cwd=ROOT, check=True)
+    subprocess.run(command, cwd=directory, check=True)
     stamp.write_bytes(current)
 
 
 def web_dependency_snapshot(path: Path) -> bytes:
-    """Confronta le dipendenze npm ignorando la versione del pacchetto radice.
+    """Produce una rappresentazione confrontabile delle dipendenze npm.
 
-    Path è il lockfile attuale o la copia dell'ultima installazione riuscita.
-    Restituisce una rappresentazione JSON stabile. Conserva le versioni e tutti
-    i metadati dei pacchetti installati. Gli errori di lettura si propagano.
+    Parametri:
+        path: lockfile npm o copia locale salvata dopo l’ultima installazione.
+    Restituisce:
+        JSON con chiavi ordinate che conserva le versioni e i metadati delle dipendenze.
+        Esclude la versione dell’app perché cambiarla non richiede una reinstallazione.
+        Non modifica il file. Un errore di lettura o un JSON invalido si propagano.
     """
     lock = json.loads(path.read_bytes())
     lock.pop("version", None)
@@ -59,34 +66,66 @@ def web_dependency_snapshot(path: Path) -> bytes:
     return json.dumps(lock, sort_keys=True).encode()
 
 
-def build_web() -> None:
-    """Installa le dipendenze JavaScript e compila l’interfaccia React.
+def find_npm() -> str:
+    """Verifica i prerequisiti web prima di scaricare modello e dipendenze.
 
-    Non riceve parametri: usa la cartella WEB del progetto.
-    Installa le dipendenze se cambia il lockfile, a parte la versione del progetto,
-    e ricompila React con npm.
-    Restituisce None; RuntimeError segnala npm assente, mentre gli errori dei comandi
-    interrompono l’avvio. Non avvia un secondo server di sviluppo frontend.
+    Cerca Node.js e npm nel PATH. npm usa il file npm.cmd su Windows.
+    Restituisce il percorso di npm e avvisa se la versione di Node.js è fuori
+    dall’intervallo previsto per il frontend. Solleva RuntimeError se manca
+    uno dei programmi.
     """
+    node = shutil.which("node")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if npm is None:
-        raise RuntimeError("Installa Node.js con npm. È consigliata la versione 24 LTS.")
+    if node is None or npm is None:
+        raise RuntimeError(
+            "Per la chat web installa Node.js con npm. È consigliata la versione 24 LTS."
+        )
+    release = subprocess.run(
+        [node, "-p", "process.versions.node"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    version = release.stdout.strip()
+    major, minor = map(int, version.split(".", 2)[:2])
+    if not (major == 22 and minor >= 13 or major >= 24):
+        print(
+            f"Avviso: Node.js {version} potrebbe non compilare il frontend. "
+            "La versione consigliata è Node.js 24 LTS.",
+            file=sys.stderr,
+        )
+    return npm
+
+
+def build_web(npm: str) -> None:
+    """Prepara le dipendenze del frontend e genera il build statico di React.
+
+    Parametri:
+        npm: percorso dell’eseguibile npm già individuato per la piattaforma.
+    Restituisce:
+        None. Se necessario, npm ci ricrea node_modules dal lockfile, includendo
+        TypeScript e Vite anche negli ambienti impostati per la produzione. Il build
+        aggiorna dist. Se un comando fallisce, l’errore interrompe l’avvio del server.
+    """
+    # cwd evita di passare il percorso del progetto come argomento a npm.cmd su Windows.
     install_if_changed(
-        [npm, "--prefix", str(WEB), "ci", "--prefer-offline", "--no-audit"],
+        [npm, "ci", "--include=dev", "--prefer-offline", "--no-audit"],
         WEB / "package-lock.json",
         WEB / "node_modules" / ".bank-chat-lock.json",
+        directory=WEB,
         snapshot=web_dependency_snapshot,
     )
-    subprocess.run([npm, "--prefix", str(WEB), "run", "build"], cwd=ROOT, check=True)
+    subprocess.run([npm, "run", "build"], cwd=WEB, check=True)
 
 
 def prepare_model() -> None:
-    """Verifica il servizio Ollama e scarica il modello configurato se manca.
+    """Verifica che il modello di config.toml sia disponibile sul servizio Ollama.
 
-    Non riceve parametri: legge host e nome del modello da config.toml nella radice.
-    Verifica il servizio Ollama e scarica il modello se non è disponibile.
-    Restituisce None; segnala un errore se Ollama manca o il servizio non risponde.
-    Non avvia autonomamente il servizio e non modifica la configurazione.
+    Legge dalla radice del progetto l’indirizzo HTTP(S) e il nome del modello.
+    Restituisce None quando il modello è pronto. Se manca, chiede a Ollama di
+    scaricarlo sul servizio configurato. Non avvia il servizio. Configurazione
+    non valida, servizio non raggiungibile o download fallito interrompono l’avvio.
     """
     import tomllib
 
@@ -95,22 +134,75 @@ def prepare_model() -> None:
         raise RuntimeError("Installa Ollama e rendi disponibile il comando ollama nel terminale.")
 
     with (ROOT / "config.toml").open("rb") as config:
-        model = tomllib.load(config)["model"]
-    env = {**os.environ, "OLLAMA_HOST": model["host"]}
-    if subprocess.run([ollama, "list"], env=env, stdout=subprocess.DEVNULL).returncode:
+        model = tomllib.load(config).get("model")
+    if not isinstance(model, dict):
+        raise ValueError("Il file config.toml deve contenere una sezione [model].")
+    host, name = model.get("host"), model.get("name")
+    if not isinstance(host, str):
+        raise ValueError("Imposta model.host in config.toml con l’indirizzo HTTP(S) di Ollama.")
+    address = urlsplit(host)
+    if address.scheme not in {"http", "https"} or not address.hostname:
+        raise ValueError("Imposta model.host in config.toml con l’indirizzo HTTP(S) di Ollama.")
+    if (
+        not isinstance(name, str)
+        or not name
+        or name.startswith("-")
+        or any(c.isspace() for c in name)
+    ):
+        raise ValueError("Imposta model.name in config.toml con un nome di modello Ollama valido.")
+
+    # Applica l’indirizzo solo ai comandi Ollama di questo avvio.
+    env = {**os.environ, "OLLAMA_HOST": host}
+    if subprocess.run([ollama, "list"], env=env, stdout=subprocess.DEVNULL, timeout=15).returncode:
         raise RuntimeError("Apri Ollama oppure esegui ollama serve, poi rilancia lo script.")
-    if subprocess.run([ollama, "show", model["name"]], env=env, capture_output=True).returncode:
-        subprocess.run([ollama, "pull", model["name"]], env=env, check=True)
+    if subprocess.run([ollama, "show", name], env=env, capture_output=True, timeout=15).returncode:
+        # Il download può richiedere diversi minuti e mostra i progressi nel terminale.
+        subprocess.run([ollama, "pull", name], env=env, check=True)
+
+
+def prepare_python() -> Path:
+    """Crea il venv locale se manca e verifica l’interprete prima di usare pip.
+
+    Usa il Python che esegue Fire Up per creare .venv. Restituisce il percorso
+    dell’interprete nella sottocartella prevista dal sistema operativo, dopo aver
+    verificato la versione di Python e la presenza di pip. Un ambiente incompatibile
+    o incompleto viene conservato e segnalato.
+    """
+    python = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not VENV.exists():
+        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+    try:
+        valid = subprocess.run(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import importlib.util, sys; "
+                "sys.exit(not (sys.version_info >= (3, 12) and sys.prefix != sys.base_prefix "
+                "and importlib.util.find_spec('pip')))",
+            ],
+            capture_output=True,
+            timeout=10,
+        )
+    except OSError as exc:
+        raise RuntimeError("La .venv locale è incompleta. Rinominala e rilancia Fire Up.") from exc
+    if valid.returncode:
+        raise RuntimeError(
+            "La .venv locale deve contenere Python 3.12 o successivo con pip. "
+            "Rinominala e rilancia Fire Up."
+        )
+    return python
 
 
 def main() -> None:
-    """Prepara le risorse condivise e avvia l’interfaccia scelta.
+    """Interpreta le opzioni e avvia l’interfaccia da terminale o da browser.
 
-    Non riceve parametri Python: legge --cli oppure --web-ui dalla riga di comando.
-    La modalità predefinita è web. Prepara modello, venv, dipendenze e database
-    se assente, poi avvia l’interfaccia scelta usando il Python del venv.
-    Attende la chiusura dell’applicazione e restituisce None; gli errori vengono
-    gestiti nel blocco finale dello script. Il database esistente viene conservato.
+    Legge --cli o --web-ui dalla riga di comando e usa la modalità web se non si
+    specifica un’opzione. Prepara un ambiente Python locale, il modello e le
+    dipendenze della modalità scelta. Genera il database solo se assente. In
+    modalità web compila il frontend prima di avviare il server HTTP locale.
+    Attende la chiusura dell’interfaccia e restituisce None. Gli errori dei
+    prerequisiti e dei processi figlio interrompono l’avvio.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -122,10 +214,9 @@ def main() -> None:
     if sys.version_info < (3, 12):  # noqa: UP036 - Lo script può partire con il Python di sistema.
         raise RuntimeError("Serve Python 3.12 o successivo.")
 
+    npm = find_npm() if args.web else None
+    python = prepare_python()
     prepare_model()
-    python = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.is_file():
-        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     manifest = ROOT / "pyproject.toml"
     web_stamp = VENV / "bank-chat-pyproject.toml"
     pip = [str(python), "-m", "pip", "install", "-e"]
@@ -143,8 +234,8 @@ def main() -> None:
             [str(python), "-m", "bank_chat.backend.database.seed", *db_args], cwd=ROOT, check=True
         )
 
-    if args.web:
-        build_web()
+    if npm is not None:
+        build_web(npm)
     module = "bank_chat.api.app" if args.web else "frontend.cli.app"
     subprocess.run([str(python), "-m", module, *db_args], cwd=ROOT, check=True)
 
@@ -154,6 +245,9 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
+    except subprocess.TimeoutExpired as exc:
+        command = Path(exc.cmd[0]).name
+        sys.exit(f"Avvio interrotto. {command} non ha risposto entro {exc.timeout:g} secondi.")
     except subprocess.CalledProcessError as exc:
         sys.exit(f"Avvio interrotto. Il comando precedente è uscito con codice {exc.returncode}.")
     except (KeyError, OSError, RuntimeError, ValueError) as exc:

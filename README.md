@@ -7,7 +7,7 @@ Le due interfacce condividono un harness che interpreta le richieste con un mode
 ## Prerequisiti
 
 - Python 3.12 o successivo e [Ollama](https://ollama.com/download).
-- Per la chat web, Node.js con npm. È consigliato Node.js 24 LTS.
+- Per la chat web, Node.js con npm. È consigliato Node.js 24 LTS. Sono supportati anche Node.js 22 dalla versione 22.13 e le versioni da 24 in poi.
 - Una connessione Internet al primo avvio, per scaricare le dipendenze e il modello.
 
 Aprire Ollama oppure avviarlo con `ollama serve` e lasciare il servizio in esecuzione. Eseguire i comandi di avvio dalla radice del progetto.
@@ -28,7 +28,9 @@ python3 fire-up.py --web-ui
 
 Su Windows, usare `py -3.12` al posto di `python3`.
 
-Lo script crea `.venv` se manca, installa le dipendenze, scarica il modello configurato se assente e prepara il database sintetico al primo avvio. In modalità web compila anche l’interfaccia React. Senza opzioni avvia la chat web. Con `-h` mostra le opzioni disponibili.
+Lo script crea `.venv` quando manca, installa le dipendenze del progetto, scarica il modello configurato se assente e prepara il database sintetico al primo avvio. In modalità web compila anche l’interfaccia React. Senza opzioni lo script avvia la chat web. Con `-h` mostra le opzioni disponibili.
+
+Su ogni PC, partire da una copia locale scrivibile del repository e generare `.venv` e `frontend/web/node_modules` sul posto. Usare un volume con supporto ai collegamenti fisici, come APFS, NTFS o ext4, per consentire la creazione del database. Se Python su Linux distribuisce `venv` a parte, installare anche il pacchetto della distribuzione corrispondente alla versione di Python in uso.
 
 ## Avvio manuale
 
@@ -70,7 +72,7 @@ Con `.venv` attivo e Ollama in esecuzione, installare le dipendenze web, compila
 
 ```sh
 python -m pip install -e ".[web]"
-npm --prefix frontend/web ci
+npm --prefix frontend/web ci --include=dev
 npm --prefix frontend/web run build
 bank-chat-web
 ```
