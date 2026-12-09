@@ -316,7 +316,7 @@ def main() -> None:
             seed_database(args.db)
     except (OSError, sqlite3.Error) as exc:
         parser.exit(1, f"{exc}\n")
-    print(f"Database sintetico pronto: {args.db}")
+    print(f"Database pronto: {args.db}")
 
 
 if __name__ == "__main__":
