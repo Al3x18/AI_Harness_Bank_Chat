@@ -38,13 +38,19 @@ def test_web_install_ignores_only_project_version(tmp_path: Path) -> None:
         lock = json.loads(manifest.read_bytes())
         lock["version"] = lock["packages"][""]["version"] = "1.0.0"
         manifest.write_text(json.dumps(lock))
-        install_if_changed(["npm", "ci"], manifest, stamp, snapshot=snapshot)
+        install_if_changed(
+            ["npm", "ci"], manifest, stamp, dependency_group="web", snapshot=snapshot
+        )
         install.assert_not_called()
 
         lock["packages"]["node_modules/vite"]["version"] = "8.3.9"
         manifest.write_text(json.dumps(lock))
-        install_if_changed(["npm", "ci"], manifest, stamp, snapshot=snapshot)
-        install_if_changed(["npm", "ci"], manifest, stamp, snapshot=snapshot)
+        install_if_changed(
+            ["npm", "ci"], manifest, stamp, dependency_group="web", snapshot=snapshot
+        )
+        install_if_changed(
+            ["npm", "ci"], manifest, stamp, dependency_group="web", snapshot=snapshot
+        )
         install.assert_called_once()
 
 
@@ -122,20 +128,34 @@ def test_invalid_ollama_host_stops_before_running_commands(
 
 
 def test_missing_model_uses_the_configured_ollama_service(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     """Verifica il download quando il servizio risponde e il modello è assente.
 
     Usa un config.toml temporaneo in tmp_path e sostituisce la radice con monkeypatch.
+    Usa capsys per verificare che il messaggio preceda l’avvio del download.
     Restituisce None. Simula le risposte di Ollama senza avviare servizi o download.
     """
     host = "http://127.0.0.1:12345"
     (tmp_path / "config.toml").write_text(f'[model]\nhost = "{host}"\nname = "qwen2.5:3b"\n')
     prepare_model = runpy.run_path(str(LAUNCHER))["prepare_model"]
     monkeypatch.setitem(prepare_model.__globals__, "ROOT", tmp_path)
+    replies = iter([CompletedProcess([], n) for n in (0, 1, 0)])
+
+    def run_ollama(command: list[str], **_options: object) -> CompletedProcess:
+        """Restituisce il prossimo esito simulato per command.
+
+        Ignora le opzioni del processo e controlla il messaggio prima di simulare pull.
+        """
+        if command[1] == "pull":
+            assert (
+                "Ollama sta scaricando il modello qwen2.5:3b per la chat" in capsys.readouterr().out
+            )
+        return next(replies)
+
     with (
         patch("shutil.which", return_value="ollama"),
-        patch("subprocess.run", side_effect=[CompletedProcess([], n) for n in (0, 1, 0)]) as run,
+        patch("subprocess.run", side_effect=run_ollama) as run,
     ):
         prepare_model()
 

@@ -20,6 +20,7 @@ def install_if_changed(
     manifest: Path,
     stamp: Path,
     *,
+    dependency_group: str,
     directory: Path = ROOT,
     snapshot: Callable[[Path], bytes] = Path.read_bytes,
 ) -> None:
@@ -29,12 +30,13 @@ def install_if_changed(
         command: eseguibile e argomenti per l’installazione.
         manifest: file che descrive le dipendenze da installare.
         stamp: file locale usato per riconoscere l’ultima installazione riuscita.
+        dependency_group: nome del gruppo di dipendenze da mostrare nel terminale.
         directory: directory di lavoro del comando, per impostazione predefinita la radice.
         snapshot: funzione che legge e, se necessario, normalizza manifest e stamp.
     Restituisce:
-        None. Se lo stamp manca o differisce dal manifest, esegue il comando e salva
-        il nuovo stato solo dopo un esito positivo. Gli errori di lettura, esecuzione
-        e scrittura sono gestiti dal chiamante.
+        None. Se lo stamp manca o differisce dal manifest, annuncia l’installazione
+        nel terminale, esegue il comando e salva il nuovo stato dopo il successo.
+        Gli errori di lettura, esecuzione e scrittura sono gestiti dal chiamante.
     """
     current = snapshot(manifest)
     try:
@@ -44,6 +46,7 @@ def install_if_changed(
         installed = None
     if installed == current:
         return
+    print(f"[Fire Up] Installazione delle dipendenze {dependency_group} del progetto.", flush=True)
     subprocess.run(command, cwd=directory, check=True)
     stamp.write_bytes(current)
 
@@ -113,9 +116,11 @@ def build_web(npm: str) -> None:
         [npm, "ci", "--include=dev", "--prefer-offline", "--no-audit"],
         WEB / "package-lock.json",
         WEB / "node_modules" / ".bank-chat-lock.json",
+        dependency_group="web",
         directory=WEB,
         snapshot=web_dependency_snapshot,
     )
+    print("[Fire Up] Compilazione dell'interfaccia web.", flush=True)
     subprocess.run([npm, "run", "build"], cwd=WEB, check=True)
 
 
@@ -153,10 +158,15 @@ def prepare_model() -> None:
 
     # Applica l’indirizzo solo ai comandi Ollama di questo avvio.
     env = {**os.environ, "OLLAMA_HOST": host}
+    print(f"[Fire Up] Verifica della disponibilità del modello {name} in Ollama.", flush=True)
     if subprocess.run([ollama, "list"], env=env, stdout=subprocess.DEVNULL, timeout=15).returncode:
         raise RuntimeError("Apri Ollama oppure esegui ollama serve, poi rilancia lo script.")
     if subprocess.run([ollama, "show", name], env=env, capture_output=True, timeout=15).returncode:
-        # Il download può richiedere diversi minuti e mostra i progressi nel terminale.
+        print(
+            f"[Fire Up] Ollama sta scaricando il modello {name} per la chat. "
+            "Il download può richiedere alcuni minuti. Attendi il completamento.",
+            flush=True,
+        )
         subprocess.run([ollama, "pull", name], env=env, check=True)
 
 
@@ -170,6 +180,7 @@ def prepare_python() -> Path:
     """
     python = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not VENV.exists():
+        print("[Fire Up] Creazione dell'ambiente virtuale Python (.venv).", flush=True)
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     try:
         valid = subprocess.run(
@@ -214,6 +225,8 @@ def main() -> None:
     if sys.version_info < (3, 12):  # noqa: UP036 - Lo script può partire con il Python di sistema.
         raise RuntimeError("Serve Python 3.12 o successivo.")
 
+    mode = "web" if args.web else "da terminale"
+    print(f"[Fire Up] Preparazione della chat {mode}.", flush=True)
     npm = find_npm() if args.web else None
     python = prepare_python()
     prepare_model()
@@ -221,21 +234,31 @@ def main() -> None:
     web_stamp = VENV / "bank-chat-pyproject.toml"
     pip = [str(python), "-m", "pip", "install", "-e"]
     if args.web:
-        install_if_changed([*pip, ".[web]"], manifest, web_stamp)
+        install_if_changed([*pip, ".[web]"], manifest, web_stamp, dependency_group="Python")
     elif not web_stamp.is_file() or web_stamp.read_bytes() != manifest.read_bytes():
         # Le dipendenze web comprendono già quelle della CLI.
-        install_if_changed([*pip, "."], manifest, VENV / "bank-chat-cli-pyproject.toml")
+        install_if_changed(
+            [*pip, "."], manifest, VENV / "bank-chat-cli-pyproject.toml", dependency_group="Python"
+        )
 
     # Il seed pubblica il file completo senza sovrascrivere i dati esistenti.
     database = ROOT / "data" / "runtime" / "bank.sqlite3"
     db_args = ["--db", str(database)]
     if not database.is_file():
+        print("[Fire Up] Creazione del database con i dati sintetici della demo.", flush=True)
         subprocess.run(
             [str(python), "-m", "bank_chat.backend.database.seed", *db_args], cwd=ROOT, check=True
         )
 
     if npm is not None:
         build_web(npm)
+        print(
+            "[Fire Up] Avvio del server web. Quando il server è pronto, "
+            "apri http://127.0.0.1:8000 nel browser.",
+            flush=True,
+        )
+    else:
+        print("[Fire Up] Avvio della chat da terminale. Seleziona un profilo demo.", flush=True)
     module = "bank_chat.api.app" if args.web else "frontend.cli.app"
     subprocess.run([str(python), "-m", module, *db_args], cwd=ROOT, check=True)
 
