@@ -110,4 +110,4 @@ Per provare un acquisto con un budget, scrivere «Vorrei comprare azioni Apple»
 
 ## Configurazione e log
 
-Il modello e i relativi parametri si impostano in `config.toml`. Il modello scelto deve supportare le chiamate a strumenti. I log di sessione si trovano in `logs/`.
+Il modello e i relativi parametri si impostano in `config.toml`. Il modello scelto deve supportare le chiamate a tools. I log di sessione si trovano in `logs/`.
