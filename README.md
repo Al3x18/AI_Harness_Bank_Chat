@@ -30,7 +30,6 @@ Su Windows, usare `py -3.12` al posto di `python3`.
 
 Lo script crea `.venv` quando manca, installa le dipendenze del progetto, scarica il modello configurato se assente e prepara il database sintetico al primo avvio. In modalità web compila anche l’interfaccia React. Senza opzioni lo script avvia la chat web. Con `-h` mostra le opzioni disponibili.
 
-Su ogni PC, partire da una copia locale scrivibile del repository e generare `.venv` e `frontend/web/node_modules` sul posto. Usare un volume con supporto ai collegamenti fisici, come APFS, NTFS o ext4, per consentire la creazione del database. Se Python su Linux distribuisce `venv` a parte, installare anche il pacchetto della distribuzione corrispondente alla versione di Python in uso.
 
 ## Avvio manuale
 
