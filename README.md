@@ -110,4 +110,8 @@ Per provare un acquisto con un budget, scrivere «Vorrei comprare azioni Apple»
 
 ## Configurazione e log
 
-Il modello e i relativi parametri si impostano in `config.toml`. Il modello scelto deve supportare le chiamate a tools. I log di sessione si trovano in `logs/`.
+Il modello e i relativi parametri si impostano in `config.toml`. Il modello deve supportare il *tool calling* in Ollama, cioè saper indicare in un formato strutturato quale strumento usare e con quali parametri.
+
+Per esempio, alla domanda «Quanto ho sul conto?» il modello può chiedere di usare lo strumento `get_balance`. L’harness verifica la richiesta, invoca lo strumento tramite MCP e mostra il saldo restituito dal servizio bancario.
+
+I log di sessione si trovano in `logs/`.
