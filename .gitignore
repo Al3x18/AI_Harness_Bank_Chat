@@ -9,6 +9,13 @@ dist/
 .coverage
 /data/runtime/
 
+# Sessioni del 13 novembre archiviate in locale, con le quattro più recenti su Git.
+/logs/2026-11-13_*.txt
+!/logs/2026-11-13_16-21-11_fa0e3b.txt
+!/logs/2026-11-13_16-54-22_52665b.txt
+!/logs/2026-11-13_20-55-01_1022b7.txt
+!/logs/2026-11-13_20-55-39_bceb45.txt
+
 .env
 .env.*
 

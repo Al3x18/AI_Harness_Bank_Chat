@@ -1,6 +1,0 @@
-2026-11-13 14:25:41 UTC | INFO | Inizio sessione demo | modello qwen2.5:3b
-2026-11-13 14:25:42 UTC | INFO | Richiesta cliente | Mostrami la mia rubrica
-2026-11-13 14:25:42 UTC | INFO | Tool | list_beneficiaries | {}
-2026-11-13 14:25:42 UTC | INFO | Esito tool | list_beneficiaries | Rubrica mostrata [dati dei beneficiari omessi]
-2026-11-13 14:25:42 UTC | INFO | Risposta | Rubrica mostrata [dati dei beneficiari omessi]
-2026-11-13 14:25:42 UTC | INFO | Durata richiesta | 0.03 s
